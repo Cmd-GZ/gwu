@@ -1,8 +1,10 @@
-use std::{env, process::ExitCode};
+use std::{env, fs, io, path::Path, process::ExitCode};
 
 use gwu_complex_fields::Complex64;
 use gwu_framework::{Ruleset, SubmitError};
-use gwu_roomserver::{LocalRoom, both_fields, complex_core, complex_defaults, modules};
+use gwu_roomserver::{
+    EXAMPLE_PACK, LocalRoom, both_fields, complex_core, complex_defaults, modules, serve,
+};
 
 fn modes(room: &LocalRoom<'_>) -> String {
     room.modes()
@@ -38,9 +40,9 @@ fn rules_demo() -> Result<(), String> {
     Ok(())
 }
 
-fn main() -> ExitCode {
-    let args: Vec<_> = env::args().skip(1).collect();
-    let result = match args.as_slice() {
+fn run() -> Result<(), String> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    match args.as_slice() {
         [] => {
             println!(
                 "Graphwar Universe | RoomServer v{}",
@@ -49,9 +51,20 @@ fn main() -> ExitCode {
             Ok(())
         }
         [command] if command == "rules" => rules_demo(),
-        _ => Err("用法为 gwu-roomserver [rules]".into()),
-    };
-    match result {
+        [command] if command == "stdio" => {
+            serve(io::stdin().lock(), io::stdout().lock(), EXAMPLE_PACK)
+        }
+        [command, flag, path] if command == "stdio" && flag == "--pack" => {
+            let pack = fs::read_to_string(path)
+                .map_err(|e| format!("无法读取函数包「{}」，{e}", Path::new(path).display()))?;
+            serve(io::stdin().lock(), io::stdout().lock(), &pack)
+        }
+        _ => Err("用法为 gwu-roomserver [rules | stdio [--pack 文件]]".into()),
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{message}");

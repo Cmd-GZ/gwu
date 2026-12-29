@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/complex-fields", "crates/framework", "crates/roomserver"]
+members = [
+    "crates/client",
+    "crates/complex-fields",
+    "crates/framework",
+    "crates/protocol",
+    "crates/roomserver",
+]
 resolver = "3"
 
 [workspace.package]

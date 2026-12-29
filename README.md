@@ -9,11 +9,45 @@ Graphwar Universe (GWU) 是一个以数学函数弹道对战游戏 [Graphwar](ht
 
 ## 当前状态
 
-项目处于原型阶段。可在本机验证[乘方分组](#乘方分组)、[复数轨迹](#复数轨迹)和[房间规则切换](#房间规则切换)。当前房间只接受单个本地玩家的提交，尚未接入网络或图形客户端。
+[开发路线](docs/roadmap.md)的前四个阶段已在本地跑通。用[同一个文本客户端](#本地双房间)就能在普通实函数、复数位移场和复数速度场之间切换，还能试用房间提供的新函数。当前实验支持单个本地玩家。图形客户端、联机、碰撞结算及旧版本兼容仍在设计阶段。
 
 ## 本地运行
 
 需要支持 Rust 2024 Edition 的工具链。以下命令均在仓库根目录执行。首次构建实验时 Cargo 会按需下载依赖。
+
+### 本地双房间
+
+先构建房间端和客户端，再用[示例输入](examples/local.txt)在一次会话里走完 A → B → A。
+
+```sh
+cargo build --workspace --locked
+./target/debug/gwu-client < examples/local.txt
+```
+
+使用 PowerShell 时，第二条命令可以写成 `Get-Content -Raw examples/local.txt | ./target/debug/gwu-client.exe`。如果设置了其他 Cargo 输出目录，按实际位置运行。客户端默认启动同目录下的 `gwu-roomserver`。
+
+| 房间 | 命令 | 预期结果 |
+|---|---|---|
+| A | `fire normal x^2` | 从 $(1,2)$ 沿抛物线到达 $(2,5)$ |
+| B | `fire map i` | 始终停在原点，参数正常走到 $t=1$ |
+| B | `fire velocity i` | 从原点向上到达 $(0,1)$ |
+| B | `fire velocity twice(i)` | 从原点向上到达 $(0,2)$ |
+
+直接运行 `./target/debug/gwu-client` 可交互输入。试试下面这些命令，查看房间提供的记法和说明。
+
+```text
+join B
+hint velocity tw
+help velocity twice
+fire velocity twice(i)
+join A
+fire normal x^2
+quit
+```
+
+终端默认每段摘录至多五个点。加 `--all-points` 可以看到每次发射的完整点列。要给 B 换一套函数，运行 `./target/debug/gwu-client -- --pack examples/curve.json`，加入 B 后输入 `fire velocity bend(i)`。函数由房间端在启动时读取，两个程序都可以直接复用。
+
+详见[双房间实验记录](docs/experiments/local-rooms.md)，包括命令说明、自定义函数写法、验收方法和模块边界。
 
 ### 乘方分组
 
@@ -73,7 +107,7 @@ cargo run -p gwu-roomserver -- rules
 乙 velocity i   #1   t=1   (0, 1)   ParameterLimit
 ```
 
-[RoomServer 的装配代码](crates/roomserver/src/lib.rs)提供默认解析器、两种求值器与 Core 声明。[框架](crates/framework/src/registry.rs)在开房时核对每条管线交换的 Rust 类型。选定的求值器一次接收整条表达式，逐点运算留在数学模块内。
+本例使用 [RoomServer 装配代码](crates/roomserver/src/lib.rs)提供的默认复数解析器、两种复数求值器与 Core 声明。[框架](crates/framework/src/registry.rs)在开房时核对每条管线交换的 Rust 类型。选定的求值器一次接收整条表达式，逐点运算留在数学模块内。
 
 [房间](crates/framework/src/room.rs)按本局允许的模式 ID 受理表达式，从自己的状态读取发射点。每个房间独立编号，拒绝请求不占用编号。切换 Ruleset 时先检查新规则，全部通过后再替换生效表。函数包中的一元复函数可以有多个名字，按函数 ID 禁用时会移除全部别名。按记法禁用时仍可用其他名字调用。可见记法和实际能调用的函数由[同一次筛选](crates/framework/src/vocabulary.rs)产生。
 
@@ -81,7 +115,7 @@ cargo run -p gwu-roomserver -- rules
 
 ### 验证
 
-运行 `cargo test --workspace` 可检查[乘方分组](crates/roomserver/examples/powers/tests.rs)、[复数轨迹](crates/complex-fields/tests/trajectories.rs)、[函数调用](crates/complex-fields/tests/functions.rs)、[模块绑定](crates/framework/tests/bindings.rs)与[房间规则隔离](crates/roomserver/tests/rounds.rs)。用 `cargo test -p gwu-complex-fields --test trajectories -- --nocapture --test-threads=1` 查看各用例相对解析解的最大位置误差。运行 `cargo run -p gwu-roomserver` 可查看 RoomServer 版本号。
+运行 `cargo test --workspace --locked` 可检查[乘方分组](crates/roomserver/examples/powers/tests.rs)、[复数轨迹](crates/complex-fields/tests/trajectories.rs)、[函数调用](crates/complex-fields/tests/functions.rs)、[模块绑定](crates/framework/tests/bindings.rs)、[房间规则隔离](crates/roomserver/tests/rounds.rs)与[双房间会话](crates/roomserver/tests/local.rs)。用 `cargo test -p gwu-complex-fields --test trajectories -- --nocapture --test-threads=1` 查看各用例相对解析解的最大位置误差。运行 `cargo run -p gwu-roomserver` 可查看 RoomServer 版本号。
 
 ## 文档索引
 

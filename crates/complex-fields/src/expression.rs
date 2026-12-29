@@ -63,7 +63,12 @@ pub fn parse_with(
     functions: &BTreeMap<String, Unary>,
 ) -> Result<impl Fn(Complex64) -> Complex64 + use<>, String> {
     if source.len() > MAX_BYTES {
-        return Err(format!("表达式超过 {MAX_BYTES} 字节"));
+        let position = source
+            .char_indices()
+            .take_while(|(i, c)| i + c.len_utf8() <= MAX_BYTES)
+            .count()
+            + 1;
+        return Err(format!("第 {position} 个字符处表达式超过 {MAX_BYTES} 字节"));
     }
     let mut cursor = Cursor {
         source,
@@ -123,11 +128,10 @@ impl<'a> Cursor<'a> {
             return Ok(value);
         }
 
-        let len = self
-            .rest
-            .bytes()
-            .take_while(|b| b.is_ascii_digit() || *b == b'.')
-            .count();
+        let mut len = self.rest.bytes().take_while(u8::is_ascii_digit).count();
+        if let Some(tail) = self.rest[len..].strip_prefix('.') {
+            len += 1 + tail.bytes().take_while(u8::is_ascii_digit).count();
+        }
         let (literal, rest) = self.rest.split_at(len);
         let value = literal
             .parse::<f64>()

@@ -1,0 +1,8 @@
+[
+  {
+    "id": "lab.double",
+    "names": ["twice", "double"],
+    "expression": "2*z",
+    "description": "将复数乘以 2"
+  }
+]

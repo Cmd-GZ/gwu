@@ -1,5 +1,12 @@
 //! 本地实验用的 RoomServer 装配。框架只知道模块的接口，玩法与默认项在这里选择。
 
+mod local;
+mod normal;
+mod pack;
+
+pub use local::serve;
+pub const EXAMPLE_PACK: &str = pack::EXAMPLE;
+
 use gwu_complex_fields::{
     Complex64, Trajectory, Unary, displacement, parse_with, valid_function_name, velocity,
 };
@@ -12,6 +19,7 @@ type Field = Box<dyn Fn(Complex64) -> Complex64>;
 
 pub fn modules() -> Result<Modules, String> {
     let mut modules = Modules::default();
+    normal::register(&mut modules)?;
     let grammar = Grammar {
         symbols: vec![
             Symbol::new("z", "z", "复数自变量"),

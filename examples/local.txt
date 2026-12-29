@@ -1,0 +1,11 @@
+join A
+fire normal x^2
+join B
+hint velocity tw
+help velocity twice
+fire map i
+fire velocity i
+fire velocity twice(i)
+join A
+hint normal tw
+quit
