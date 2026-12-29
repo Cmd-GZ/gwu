@@ -69,9 +69,37 @@ def with_wasm(tree, env):
     verify(room, env, PUBLIC + WASM, release=True)
 
 
+def with_godot(tree, env):
+    godot = env.get("GODOT") or shutil.which("godot4") or shutil.which("godot")
+    if not godot:
+        raise SystemExit("找不到 Godot，请设置 GODOT")
+    room = tree / "experiments/wasm-room"
+    # 当前连接只支持一问一答。独立房间的计时路径已在上一步实际运行。
+    core = room / "core.json"
+    config = json.loads(core.read_text(encoding="utf-8"))
+    config["tasks"] = []
+    core.write_text(json.dumps(config), encoding="utf-8")
+    project = tree / "link"
+    project.mkdir()
+    (project / "project.godot").write_text("config_version=5\n", encoding="utf-8")
+    for name in ("local_link.gd", "tests/room_link.gd"):
+        shutil.copy2(ROOT / "client/godot" / name, project)
+    binary = tree / "target/release/gwu-wasm-room"
+    result = subprocess.run(
+        [godot, "--headless", "--path", project, "--script", "res://room_link.gd",
+         "--", binary, room],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+    )
+    output = result.stdout.decode("utf-8", errors="replace")
+    print(output, end="")
+    if result.returncode or "ERROR:" in output or "GWU_ROOM_LINK_OK" not in output:
+        raise SystemExit("独立客户端连接未通过")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wasm", action="store_true", help="追加 C 和 Haskell 模块的独立房间测试")
+    parser.add_argument("--godot", action="store_true", help="追加 Wasm 房间并用独立的 Godot 连接收发")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="gwu-isolation-") as folder:
         tree = Path(folder)
@@ -82,8 +110,10 @@ def main():
         # 保留真实清单和锁，不重写依赖关系。单独编译，防止误用原目录的构建产物。
         env = dict(os.environ, CARGO_TARGET_DIR=str(tree / "target"))
         verify(tree, env, PUBLIC)
-        if args.wasm:
+        if args.wasm or args.godot:
             with_wasm(tree, env)
+        if args.godot:
+            with_godot(tree, env)
 
 
 if __name__ == "__main__":

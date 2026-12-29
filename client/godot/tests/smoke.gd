@@ -326,6 +326,14 @@ func _action_formats() -> void:
 	ui.link._receive(submit, accepted)
 	check(ui.notice_full == "墨尽" and ui.active_shot == {"events":[], "stop":"墨尽"},
 			"展示房间终止原因，曲线不混入信封字段")
+	ui.link._receive({"type":"submit", "action":"map", "payload":[2, 3]},
+			{"type":"accepted", "room":"R", "action":"map", "id":2, "payload":null})
+	check(ui.notice_full == "墨尽" and ui.active_shot.stop == "墨尽", "绘图适配器不接管其他动作")
+	accepted.id = JSON.parse_string("9007199254740993")
+	ui.link._receive(submit, accepted)
+	check(ui.mode.is_empty() and "提交编号" in ui.notice_full, "拒绝无法精确表示的提交编号")
+	accepted.id = 1
+	ui.link._receive(join, joined)
 	accepted.room = "other"
 	ui.link._receive(submit, accepted)
 	check(ui.active_shot.is_empty() and "其他房间" in ui.notice_full, "丢弃其他房间的结果")
