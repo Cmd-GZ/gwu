@@ -148,6 +148,63 @@ fn a_vector_only_installation_can_add_a_command_without_touching_its_open_room()
 }
 
 #[test]
+fn one_binary_binds_to_two_coordinates_without_seeing_neighboring_fields() -> Result<(), String> {
+    let dir = Directory::copy();
+    let mut spec = dir.read("core.json");
+    spec["state"] = json!({"fields":[
+        {"id":"a","format":"vec2i/v1","initial":[2,3]},
+        {"id":"b","format":"vec2i/v1","initial":[4,5]},
+        {"id":"notes","format":"text/v1","initial":"留在房间内"}
+    ]});
+    spec["actions"][0]["steps"][0]["field"] = json!("a");
+    // 取 a 的交换结果，写入 b。读写模块都只认识一个向量。
+    spec["actions"][1]["steps"][0]["field"] = json!("a");
+    spec["actions"][1]["steps"][1]["field"] = json!("b");
+    spec["tasks"] = json!([
+        {"stream":"A","source":{"default":"motion","field":"a"},"output":"vec2i/v1"},
+        {"stream":"B","source":{"default":"motion","field":"b"},"output":"vec2i/v1"}
+    ]);
+    dir.write("core.json", &spec);
+    let mut cache = Cache::new();
+    let bundle = Bundle::load(&dir.0, None, &mut cache)?;
+    let pinned: Value = serde_json::from_str(bundle.snapshot()).unwrap();
+    assert_eq!(pinned["modules"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        pinned["core"]["tasks"][1]["source"],
+        json!({"module":"turn","field":"b"})
+    );
+    dir.write("locked.json", &pinned);
+    let reopened = Bundle::load(&dir.0, Some(&dir.0.join("locked.json")), &mut cache)?;
+    assert_eq!(reopened.snapshot(), bundle.snapshot());
+    assert_eq!(cache.len(), 3);
+
+    let mut live = reopened.open("lab")?;
+    live.handle(Request::Join { room: "lab".into() })?;
+    let state = |a: [i32; 2], b: [i32; 2]| json!({"a":a,"b":b,"notes":"留在房间内"});
+    assert_eq!(live.room().state(), &state([2, 3], [4, 5]));
+    let answer = live.handle(Request::Preview {
+        action: "run".into(),
+        payload: json!("/swap"),
+    })?;
+    assert!(matches!(answer, Reply::Preview {payload,..} if payload == json!([3,2])));
+    assert_eq!(live.room().state(), &state([2, 3], [4, 5]));
+    assert_eq!(
+        submit(&mut live, "run", json!("/swap"))?,
+        (1, json!([3, 2]))
+    );
+    assert_eq!(live.room().state(), &state([2, 3], [3, 2]));
+    submit(&mut live, "set", json!([7, 8]))?;
+    assert_eq!(live.room().state(), &state([7, 8], [3, 2]));
+    let events = live.tick()?;
+    assert!(matches!(events.as_slice(), [
+        Reply::Update {stream:a, payload:x,..}, Reply::Update {stream:b, payload:y,..}
+    ] if a=="A" && b=="B" && x==&json!([-8,7]) && y==&json!([-2,3])));
+    assert_eq!(live.room().state(), &state([-8, 7], [-2, 3]));
+    assert_eq!(bundle.open("lab")?.room().state(), &state([2, 3], [4, 5]));
+    Ok(())
+}
+
+#[test]
 fn a_new_default_and_an_in_place_replacement_cannot_rebind_an_open_room_or_lock()
 -> Result<(), String> {
     let dir = Directory::copy();

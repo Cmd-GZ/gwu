@@ -2,13 +2,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::{Bundle, Modules, adapter, state::State};
 use gwu_framework::{Core, Defaults, Interface, Route, Source};
-use gwu_protocol::json;
+use gwu_protocol::{Reply, Request, json};
 use gwu_wasm_host::{Cache, MAX_MODULE, artifact};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
-
-use crate::{Bundle, Modules, adapter};
 
 const MAX_DOCUMENT: usize = 256 * 1024;
 const MAX_LOCK: usize = 1024 * 1024;
@@ -28,19 +26,13 @@ struct Declaration {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct State {
-    format: String,
-    initial: Value,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Action {
     id: String,
     input: String,
     output: String,
     #[serde(default)]
     preview: bool,
+    #[serde(deserialize_with = "json::objects")]
     steps: Vec<Selection>,
 }
 
@@ -48,15 +40,24 @@ struct Action {
 #[serde(deny_unknown_fields)]
 struct Task {
     stream: String,
+    #[serde(deserialize_with = "json::object")]
     source: Selection,
     output: String,
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(untagged, deny_unknown_fields)]
 enum Selection {
-    Module(String),
-    Default(String),
+    Module {
+        module: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+    },
+    Default {
+        default: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -134,30 +135,56 @@ fn read(inputs: &mut artifact::Files, lock: Option<&Path>) -> Result<(Snapshot, 
     ))
 }
 
-// 先将槽位替换为确切的模块 ID，同时记下引用位置。未选中的文件无需存在。
+// 同一份文件可以绑定多个字段。模块 ID 用于选文件，内部名称只用于区分装配位置。
+struct Binding {
+    name: String,
+    path: String,
+}
+type Bindings = BTreeMap<String, BTreeMap<Option<String>, Binding>>;
+
 fn resolve(
     spec: &mut Declaration,
     defaults: &Defaults,
     locked: bool,
-) -> Result<(Core, BTreeMap<String, String>), String> {
-    if spec.version != 1 || spec.state.format.trim().is_empty() {
-        return Err("需要第一版 Core 声明与房间状态格式".into());
+) -> Result<(Core, Bindings), String> {
+    if spec.version != 1 {
+        return Err("需要第一版 Core 声明".into());
     }
-    let mut needed = BTreeMap::new();
+    let mut needed = Bindings::new();
+    let mut next = 0;
     let mut select = |item: &mut Selection, path: &str| -> Result<String, String> {
-        let source = match item {
-            Selection::Module(id) => Source::Module(id.clone()),
-            Selection::Default(_) if locked => return Err(format!("{path} 锁定后仍依赖默认项")),
-            Selection::Default(slot) => Source::Default(slot.clone()),
+        let (source, field) = match item {
+            Selection::Module { module, field } => (Source::Module(module.clone()), field.clone()),
+            Selection::Default { .. } if locked => {
+                return Err(format!("{path} 锁定后仍依赖默认项"));
+            }
+            Selection::Default { default, field } => {
+                (Source::Default(default.clone()), field.clone())
+            }
         };
         let id = source
             .resolve(defaults)
             .map_err(|e| format!("{path} {e}"))?;
-        needed
+        let binding = needed
             .entry(id.to_owned())
-            .or_insert_with(|| path.to_owned());
-        *item = Selection::Module(id.to_owned());
-        Ok(id.to_owned())
+            .or_default()
+            .entry(field.clone())
+            .or_insert_with(|| {
+                next += 1;
+                let name = match &field {
+                    Some(key) => format!("{next} {id} [{key}]"),
+                    None => id.to_owned(),
+                };
+                Binding {
+                    name,
+                    path: path.to_owned(),
+                }
+            });
+        *item = Selection::Module {
+            module: id.to_owned(),
+            field,
+        };
+        Ok(binding.name.clone())
     };
     let mut routes = Vec::new();
     for action in &mut spec.actions {
@@ -190,7 +217,8 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
     let mut inputs = artifact::Files::new(root, locked)?;
     let (mut snapshot, defaults) = read(&mut inputs, lock)?;
     let (core, needed) = resolve(&mut snapshot.core, &defaults, locked)?;
-    let initial = adapter::encode_state(&snapshot.core.state.initial)?;
+    let initial = snapshot.core.state.initial()?;
+    adapter::encode_state(&initial)?;
     let mut files = BTreeMap::new();
     for Package { id, source } in snapshot.modules.drain(..) {
         if id.trim().is_empty() || files.insert(id.clone(), source).is_some() {
@@ -198,7 +226,12 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
         }
     }
     let mut registry = Modules::default();
-    for (id, path) in needed {
+    for (id, bindings) in needed {
+        let path = &bindings
+            .values()
+            .next()
+            .expect("每个选中的模块至少有一个绑定")
+            .path;
         let context = format!("{path} 模块「{id}」");
         let mut source = files
             .remove(&id)
@@ -206,15 +239,29 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
         let bytes = inputs
             .load(&mut source, MAX_MODULE)
             .map_err(|e| format!("{context}，{e}"))?;
-        adapter::register(
-            &mut registry,
-            cache,
-            bytes,
-            &id,
-            &snapshot.core.state.format,
-            &initial,
-        )
-        .map_err(|e| format!("{context}，{}，{e}", source.file))?;
+        for (field, binding) in bindings {
+            let error = |e: String| {
+                format!(
+                    "{} 模块「{}」，{}，{e}",
+                    binding.path, binding.name, source.file
+                )
+            };
+            let required = snapshot
+                .core
+                .state
+                .format(field.as_deref())
+                .map_err(error)?;
+            adapter::register(
+                &mut registry,
+                cache,
+                bytes,
+                &binding.name,
+                required,
+                &initial,
+                field,
+            )
+            .map_err(error)?;
+        }
         snapshot.modules.push(Package { id, source });
     }
     if locked && !files.is_empty() {
@@ -230,10 +277,14 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
     let bundle = Bundle {
         registry,
         core,
-        initial: snapshot.core.state.initial,
+        initial,
         snapshot: text,
     };
-    // 用正式开房路径完成整条链的角色、预览和格式校验，成功后才允许导出锁。
-    bundle.room()?;
+    // 校验整条链，并让客户端的实际解码器读取最终清单。入口元数据被包装进
+    // joined.actions 后比在模块描述中更深，单独解码描述并不足够。
+    let name = snapshot.core.id;
+    let joined = bundle.open(&name)?.handle(Request::Join { room: name })?;
+    let bytes = serde_json::to_vec(&joined).map_err(|e| e.to_string())?;
+    json::decode::<Reply>(&bytes).map_err(|e| format!("无法读回入房清单，{e}"))?;
     Ok(bundle)
 }

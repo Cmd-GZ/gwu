@@ -5,7 +5,7 @@ use gwu_wasm_host::{Cache, Guest};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::Modules;
+use crate::{Modules, state};
 
 const BUFFER: usize = 16 * 1024;
 const ABI: &str = "room-json/v1";
@@ -63,6 +63,7 @@ pub(crate) fn encode_state(state: &Value) -> Result<Vec<u8>, String> {
 #[derive(Clone)]
 struct Adapter {
     id: String,
+    field: Option<String>,
     guest: Guest,
     meta: Value,
 }
@@ -70,17 +71,20 @@ struct Adapter {
 impl Adapter {
     fn call(&self, state: &Value, argument: impl Serialize) -> Result<Reply, String> {
         // 前后两个紧凑 JSON 值的边界是字节偏移，不要求客体实现一种公共 JSON 外壳。
-        let mut request = encode_state(state)?;
+        let field = self.field.as_deref();
+        let mut request = encode_state(state::read(state, field)?)?;
         let split = request.len();
         serde_json::to_writer(&mut request, &argument).map_err(|e| e.to_string())?;
         let bytes = self
             .guest
             .call_bytes(&request, split as i32, BUFFER)
             .map_err(|e| format!("模块「{}」，{e}", self.id))?;
-        let reply: Reply =
+        let mut reply: Reply =
             json::decode(&bytes).map_err(|e| format!("模块「{}」返回无效结果，{e}", self.id))?;
-        if let Some(next) = &reply.next {
-            encode_state(next).map_err(|e| format!("模块「{}」，{e}", self.id))?;
+        if let Some(next) = reply.next.take() {
+            let updated = state::replace(state, field, next)?;
+            encode_state(&updated).map_err(|e| format!("模块「{}」，{e}", self.id))?;
+            reply.next = Some(updated);
         }
         Ok(reply)
     }
@@ -114,13 +118,15 @@ pub(crate) fn register(
     bytes: &[u8],
     id: &str,
     required_state: &str,
-    initial: &[u8],
+    initial: &Value,
+    field: Option<String>,
 ) -> Result<(), String> {
+    let visible = encode_state(state::read(initial, field.as_deref())?)?;
     let describe = cache
         .bind(bytes, "gwu_describe_v1")
         .map_err(|e| e.to_string())?;
     let raw = describe
-        .call_bytes(initial, 0, BUFFER)
+        .call_bytes(&visible, 0, BUFFER)
         .map_err(|e| e.to_string())?;
     let description: Descriptor = json::decode(&raw).map_err(|e| format!("无效的模块声明，{e}"))?;
     let (abi, state) = match &description {
@@ -136,6 +142,7 @@ pub(crate) fn register(
         let guest = cache.bind(bytes, entry).map_err(|e| e.to_string())?;
         Ok(Adapter {
             id: id.to_owned(),
+            field,
             guest,
             meta,
         })

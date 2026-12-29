@@ -2,6 +2,7 @@
 //! 具体操作、时钟任务及其载荷均由目录中的模块描述。
 mod adapter;
 mod manifest;
+mod state;
 
 use std::path::Path;
 

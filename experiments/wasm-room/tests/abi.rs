@@ -24,8 +24,8 @@ fn guest(info: &str, entry: &str, one: &str, two: &str) -> Vec<u8> {
             (func (export "_initialize"))
             (func (export "malloc") (param i32) (result i32) (i32.const 1024))
             (data (i32.const 0) {info:?})
-            (data (i32.const 256) {one:?})
-            (data (i32.const 512) {two:?})
+            (data (i32.const 512) {one:?})
+            (data (i32.const 768) {two:?})
             (func $copy (param i32 i32 i32) (result i32)
                 (memory.copy (local.get 0) (local.get 1) (local.get 2)) (local.get 2))
             (func (export "gwu_describe_v1") (param i32 i32 i32 i32) (result i32)
@@ -33,8 +33,8 @@ fn guest(info: &str, entry: &str, one: &str, two: &str) -> Vec<u8> {
             (func (export "{entry}") (param i32 i32 i32 i32) (result i32)
                 (if (result i32)
                     (i32.eq (i32.load8_u (i32.add (local.get 0) (local.get 3))) (i32.const 49))
-                    (then (call $copy (local.get 0) (i32.const 256) (i32.const {})))
-                    (else (call $copy (local.get 0) (i32.const 512) (i32.const {}))))))"#,
+                    (then (call $copy (local.get 0) (i32.const 512) (i32.const {})))
+                    (else (call $copy (local.get 0) (i32.const 768) (i32.const {}))))))"#,
         info.len(),
         one.len(),
         two.len()
@@ -172,6 +172,8 @@ fn invalid_replies_leave_state_and_id_available_for_a_null_reply() -> Result<(),
         r#"{"next":9}"#,
         r#"{"next":9,"payload":0,"extra":1}"#,
         r#"{"next":9,"payload":0,"payload":1}"#,
+        r#"{"next":9,"payload":18446744073709551616}"#,
+        r#"{"next":1e-500,"payload":0}"#,
         "[9,0]",
         "{",
     ] {
@@ -221,6 +223,168 @@ fn a_deep_initial_value_cannot_produce_an_unreadable_lock() {
     fs::write(file, source.replace("\"初\"", &nested)).unwrap();
     let error = Bundle::load(&dir.0, None, &mut Cache::new()).err().unwrap();
     assert!(error.contains("锁定清单无法读回"), "{error}");
+}
+
+#[test]
+fn unsupported_initial_numbers_never_produce_a_rounded_lock() {
+    let dir = Fixture::new();
+    let text = fs::read_to_string(dir.0.join("core.json")).unwrap();
+    for token in ["18446744073709551616", "18446744073709551617", "1e-500"] {
+        dir.write("core.json", text.replace("\"初\"", token));
+        let reason = Bundle::load(&dir.0, None, &mut Cache::new()).err().unwrap();
+        assert!(
+            reason.contains("core.json") && reason.contains("字节"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn actions_and_ticks_commit_all_fields_or_none() -> Result<(), String> {
+    let dir = Fixture::new();
+    let state = json!({"fields":[
+        {"id":"left","format":"counter/v1","initial":0},
+        {"id":"right","format":"counter/v1","initial":1}
+    ]});
+    let mut spec = json!({"version":1,"id":"pair","state":state,"actions":[{
+        "id":"send","input":"other/v1","output":"other/v1","preview":true,
+        "steps":[{"module":"step","field":"left"},{"module":"task","field":"right"}]
+    }]});
+    dir.write("core.json", spec.to_string());
+    let one = r#"{"next":7,"payload":1}"#;
+    let two = r#"{"next":null,"payload":2}"#;
+    dir.write("step.wasm", guest(STEP, APPLY, one, two));
+    dir.write(
+        "task.wasm",
+        guest(STEP, APPLY, "{}", r#"{"next":4,"payload":5}"#),
+    );
+    let before = json!({"left":0,"right":1});
+    let mut session = dir.join()?;
+    let send = |payload| Request::Submit {
+        action: "send".into(),
+        payload,
+    };
+    assert!(session.handle(send(json!(1))).is_err());
+    assert_eq!(session.room().state(), &before);
+    let preview = session.handle(Request::Preview {
+        action: "send".into(),
+        payload: json!(2),
+    })?;
+    assert!(matches!(preview, Reply::Preview {payload,..} if payload==5));
+    assert_eq!(session.room().state(), &before);
+    assert!(matches!(
+        session.handle(send(json!(2)))?,
+        Reply::Accepted { id: 1, .. }
+    ));
+    assert_eq!(session.room().state(), &json!({"left":null,"right":4}));
+
+    spec["actions"] = json!([]);
+    spec["tasks"] = json!([
+        {"stream":"a","source":{"module":"step","field":"left"},"output":"other/v1"},
+        {"stream":"b","source":{"module":"task","field":"right"},"output":"other/v1"}
+    ]);
+    dir.write("core.json", spec.to_string());
+    dir.write("step.wasm", guest(TASK, TICK, one, two));
+    dir.write("task.wasm", guest(TASK, TICK, "[]", "{}"));
+    let mut clock = dir.join()?;
+    assert!(clock.tick().unwrap_err().contains("「b」"));
+    assert_eq!(clock.room().state(), &before);
+    assert_eq!(clock.room().clock(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_small_patch_cannot_grow_the_combined_state_over_the_limit() -> Result<(), String> {
+    let dir = Fixture::new();
+    let state = json!({"a":0,"b":"x".repeat(8176)});
+    assert!(serde_json::to_vec(&state).unwrap().len() <= 8192);
+    let declaration = json!({"version":1,"id":"bounded","state":{"fields":[
+        {"id":"a","format":"counter/v1","initial":0},
+        {"id":"b","format":"text/v1","initial":state["b"]}
+    ]},"actions":[{"id":"change","input":"other/v1","output":"other/v1",
+        "steps":[{"module":"step","field":"a"}]}]});
+    dir.write("core.json", declaration.to_string());
+    dir.write(
+        "step.wasm",
+        guest(
+            STEP,
+            APPLY,
+            r#"{"next":123456,"payload":0}"#,
+            r#"{"next":2,"payload":0}"#,
+        ),
+    );
+    let mut session = dir.join()?;
+    let send = |n| Request::Submit {
+        action: "change".into(),
+        payload: json!(n),
+    };
+    assert!(session.handle(send(1)).unwrap_err().contains("8 KiB"));
+    assert_eq!(session.room().state(), &state);
+    assert!(matches!(
+        session.handle(send(2))?,
+        Reply::Accepted { id: 1, .. }
+    ));
+    assert_eq!(session.room().state()["a"], 2);
+    Ok(())
+}
+
+#[test]
+fn field_scopes_are_explicit_and_checked_before_open() {
+    let dir = Fixture::new();
+    let first = json!({"id":"i","format":"counter/v1","initial":1});
+    let original = json!({"version":1,"id":"pair","state":{"fields":[first]},
+        "tasks":[{"stream":"a","source":{"module":"task","field":"i"},"output":"other/v1"}]});
+    let mut cache = Cache::new();
+    for (pointer, replacement, why) in [
+        ("/state/fields", json!([]), "非空"),
+        ("/state/fields", json!([first, first]), "重复"),
+        (
+            "/state/fields/0/format",
+            json!("unrelated/v2"),
+            "unrelated/v2",
+        ),
+        ("/tasks/0/source", json!({"module":"task"}), "field"),
+        ("/tasks/0/source/field", json!("j"), "字段「j」"),
+        (
+            "/state",
+            json!({"format":"counter/v1","initial":0}),
+            "没有字段",
+        ),
+    ] {
+        let mut candidate = original.clone();
+        *candidate.pointer_mut(pointer).unwrap() = replacement;
+        dir.write("core.json", candidate.to_string());
+        let error = Bundle::load(&dir.0, None, &mut cache).err().expect(why);
+        assert!(error.contains(why), "{pointer} {error}");
+    }
+}
+
+#[test]
+fn metadata_must_still_be_readable_inside_the_joined_reply() -> Result<(), String> {
+    let dir = Fixture::new();
+    let mut cache = Cache::new();
+    for depth in [124, 125] {
+        let meta = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
+        let desc = STEP.replace(
+            r#""preview":true"#,
+            &format!(r#""preview":true,"meta":{meta}"#),
+        );
+        dir.write("step.wasm", guest(&desc, APPLY, NULL_REPLY, NULL_REPLY));
+        let load = Bundle::load(&dir.0, None, &mut cache);
+        if depth == 124 {
+            let reply = load?
+                .open("R")?
+                .handle(Request::Join { room: "R".into() })?;
+            assert_eq!(
+                gwu_protocol::decode::<Reply>(&serde_json::to_vec(&reply).unwrap()).unwrap(),
+                reply
+            );
+        } else {
+            let error = load.err().expect("拒绝无法读回的入房清单");
+            assert!(error.contains("入房"), "{error}");
+        }
+    }
+    Ok(())
 }
 
 #[test]
