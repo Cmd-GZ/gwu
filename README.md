@@ -13,7 +13,7 @@ cargo test --workspace --locked
 cargo test --locked -p gwu-roomserver --test vectors
 ```
 
-[向量测试](crates/roomserver/tests/vectors.rs)给房间发送一次 `[2,3]`，随后保持连接，不再输入。宿主定期推进，依次发出 `[-3,2]`、`[-2,-3]`、`[3,-2]`。关闭全部玩家动作后，定时任务仍然运行。旋转、向量格式及可选的 `/swap` 命令只存在于测试装配里。
+[向量测试](crates/roomserver/tests/vectors.rs)给房间发送一次 `[2,3]`，随后保持连接，不再输入。宿主定期推进，依次发出 `[-3,2]`、`[-2,-3]`、`[3,-2]`。关闭全部玩家动作后，定时任务仍然运行。旋转、向量格式及可选的 `/swap` 命令由测试装配或下方的独立 Wasm 模块提供。
 
 [多字段测试](crates/roomserver/tests/structured_input.rs)则从房间声明中读取坐标轴与位移两个字段，组装成一次操作。预览和正式提交共用同一个处理器。
 
@@ -61,9 +61,12 @@ cargo run --manifest-path experiments/Cargo.toml --locked -p gwu-complex-fields 
 cargo test --manifest-path experiments/Cargo.toml --locked -p gwu-wasm-host
 ```
 
-[乘方](experiments/wasm-powers/README.md)与[实数词表](experiments/wasm-expressions/README.md)实验使用 Haskell 解析和 C 求值。完整实验测试需先按这两份说明准备 `wasm32-wasi-ghc` 和 `wasm32-wasi-clang`。缺失 Wasm 产物时相关测试会失败。
+[Wasm 房间](experiments/wasm-room/README.md)可以从两份 JSON 声明装入 C 语言的向量写入与定时任务、Haskell 的命令模块。无需加载表达式模块。按说明生成客体后可以运行 `stdio`，在保持连接时观察主动更新，再更改默认任务或用锁文件复现原来的选择。
+
+[乘方](experiments/wasm-powers/README.md)与[实数词表](experiments/wasm-expressions/README.md)另行验证 Haskell 解析和 C 求值。完整实验测试需先准备 `wasm32-wasi-ghc` 和 `wasm32-wasi-clang`。缺失 Wasm 产物时相关测试会失败。
 
 ```sh
+./experiments/wasm-room/build-guests.sh
 ./experiments/wasm-powers/build-guests.sh
 ./experiments/wasm-expressions/build-guests.sh
 cargo test --manifest-path experiments/Cargo.toml --workspace --release --locked

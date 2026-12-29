@@ -171,6 +171,8 @@ name = "gwu-wasm-host"
 version = "0.1.0"
 dependencies = [
  "gwu-framework",
+ "serde",
+ "sha2",
  "wasmi",
  "wat",
 ]
@@ -182,6 +184,19 @@ dependencies = [
  "gwu-expressions",
  "gwu-framework",
  "gwu-wasm-host",
+]
+
+[[package]]
+name = "gwu-wasm-room"
+version = "0.1.0"
+dependencies = [
+ "gwu-framework",
+ "gwu-protocol",
+ "gwu-roomserver",
+ "gwu-wasm-host",
+ "serde",
+ "serde_json",
+ "wat",
 ]
 
 [[package]]

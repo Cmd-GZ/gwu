@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+out=target/guests
+mkdir -p "$out/hs"
+
+build_vector() {
+    local output=$1 entry=$2
+    shift 2
+    wasm32-wasi-clang -std=c17 -Wall -Wextra -Werror -O2 -mexec-model=reactor \
+        -Wl,--export=malloc,--export=gwu_describe_v1,--export="$entry",--strip-all \
+        "$@" guests/vector.c -o "$out/$output.wasm"
+}
+
+build_vector set gwu_apply_v1 -DGWU_SET
+build_vector rotate gwu_tick_v1
+build_vector reverse gwu_tick_v1 -DGWU_REVERSE
+
+wasm32-wasi-ghc -O1 -Wall -iguests -i../wasm-host/haskell -outputdir "$out/hs" \
+    -no-hs-main -optl-mexec-model=reactor \
+    -optl-Wl,--export=malloc,--export=gwu_describe_v1,--export=gwu_apply_v1,--strip-all \
+    guests/Swap.hs ../wasm-host/haskell/start.c -o "$out/swap.wasm"

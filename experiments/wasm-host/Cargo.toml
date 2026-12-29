@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "simd", "auto-dispatch"] }
 
 [dev-dependencies]

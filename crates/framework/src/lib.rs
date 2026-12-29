@@ -51,6 +51,20 @@ impl From<String> for Source {
 
 pub type Defaults = std::collections::BTreeMap<String, String>;
 
+impl Source {
+    /// 在加载任何文件之前确定实际需要的模块。装配和生成锁定清单使用同一条选择规则。
+    pub fn resolve<'a>(&'a self, defaults: &'a Defaults) -> Result<&'a str, String> {
+        match self {
+            Self::Module(id) => Ok(id),
+            Self::Default(slot) => defaults
+                .get(slot)
+                .filter(|_| !slot.trim().is_empty())
+                .map(String::as_str)
+                .ok_or_else(|| format!("缺少默认项「{slot}」")),
+        }
+    }
+}
+
 /// 对外只声明一个动作的输入和最终输出。中间各步由 Core 选择。
 #[derive(Clone, Debug)]
 pub struct Route {

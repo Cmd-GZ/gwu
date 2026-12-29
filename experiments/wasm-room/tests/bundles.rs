@@ -1,0 +1,303 @@
+//! 使用 Haskell 与 C 构建出的实际文件。缺少客体时不能将测试计为通过。
+use std::fs;
+use std::path::Path;
+
+use gwu_framework::Ruleset;
+use gwu_protocol::{Reply, Request};
+use gwu_roomserver::Session;
+use gwu_wasm_host::Cache;
+use gwu_wasm_room::Bundle;
+use serde_json::{Value, json};
+
+#[path = "../support/demo.rs"]
+mod demo;
+use demo::{Directory, ROOT};
+
+type Local = Session<'static, Value>;
+
+fn join(bundle: &Bundle, name: &str) -> Local {
+    let mut session = bundle.open(name).unwrap();
+    let Reply::Joined {
+        actions, streams, ..
+    } = session.handle(Request::Join { room: name.into() }).unwrap()
+    else {
+        panic!("入房失败")
+    };
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[1].meta["commands"], json!(["/swap"]));
+    assert_eq!(streams[0].id, "position");
+    session
+}
+
+fn submit(session: &mut Local, action: &str, payload: Value) -> Result<(u64, Value), String> {
+    let Reply::Accepted { id, payload, .. } = session.handle(Request::Submit {
+        action: action.into(),
+        payload,
+    })?
+    else {
+        panic!("缺少提交回执")
+    };
+    Ok((id, payload))
+}
+
+fn turn(session: &mut Local, step: u64, position: [i32; 2]) {
+    let events = session.tick().unwrap();
+    let [
+        Reply::Update {
+            tick,
+            payload,
+            stream,
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("每拍应有一次更新")
+    };
+    assert_eq!((*tick, stream.as_str()), (step, "position"));
+    assert_eq!(*payload, json!(position));
+    assert_eq!(session.room().state(), payload);
+}
+
+#[test]
+fn two_rooms_share_compiled_guests_but_never_state_clock_or_permissions() -> Result<(), String> {
+    let mut cache = Cache::new();
+    let bundle = Bundle::load(Path::new(ROOT), None, &mut cache)?;
+    let mut a = join(&bundle, "alpha");
+    let mut b = join(&bundle, "beta");
+    assert_eq!(cache.len(), 3);
+    drop((bundle, cache));
+
+    assert_eq!(submit(&mut a, "set", json!([2, 3]))?, (1, json!([2, 3])));
+    for bad in [
+        json!([1, 2, 3]),
+        json!([3.0, 2]),
+        json!([1000001, -2]),
+        json!([-1000001, 1]),
+        json!([null, 2]),
+    ] {
+        assert!(submit(&mut a, "set", bad).is_err());
+    }
+    for action in ["command", "store", "turn", "position"] {
+        assert!(submit(&mut a, action, json!([0, 0])).is_err());
+    }
+    assert!(
+        submit(&mut a, "run", json!("/bad"))
+            .unwrap_err()
+            .contains("/swap")
+    );
+    let preview = a.handle(Request::Preview {
+        action: "run".into(),
+        payload: json!("/swap"),
+    })?;
+    assert_eq!(
+        preview,
+        Reply::Preview {
+            action: "run".into(),
+            payload: json!([3, 2])
+        }
+    );
+    assert_eq!(a.room().state(), &json!([2, 3]));
+    assert_eq!(submit(&mut a, "run", json!("/swap"))?, (2, json!([3, 2])));
+    a.set_rules(&Ruleset::only(&[]))?;
+    assert!(submit(&mut a, "run", json!("/swap")).is_err());
+    turn(&mut a, 1, [-2, 3]);
+    assert_eq!(b.room().clock(), 0);
+    assert_eq!(b.room().state(), &json!([0, 0]));
+    let edge = json!([-1000000, 1000000]);
+    assert_eq!(submit(&mut b, "set", edge.clone())?, (1, edge));
+    turn(&mut b, 1, [-1000000, -1000000]);
+    turn(&mut a, 2, [-3, -2]);
+    Ok(())
+}
+
+#[test]
+fn a_new_default_and_an_in_place_replacement_cannot_rebind_an_open_room_or_lock()
+-> Result<(), String> {
+    let dir = Directory::copy();
+    let mut cache = Cache::new();
+    let load = |cache: &mut Cache| Bundle::load(&dir.0, None, cache);
+    let first = load(&mut cache)?;
+    let lock = dir.0.join("pinned.json");
+    fs::write(&lock, first.snapshot()).unwrap();
+    let pinned = dir.read("pinned.json");
+    assert_eq!(
+        pinned["core"]["tasks"][0]["source"],
+        json!({"module":"turn"})
+    );
+    let modules = pinned["modules"].as_array().unwrap();
+    assert_eq!(modules.len(), 3);
+    assert!(
+        modules
+            .iter()
+            .all(|m| m["source"]["sha256"].as_str().unwrap().len() == 64)
+    );
+    let mut a = join(&first, "a");
+    let original = dir.read("catalog.json");
+    let mut changed = original.clone();
+    changed["defaults"][0]["module"] = json!("back");
+    dir.write("catalog.json", &changed);
+    let mut b = join(&load(&mut cache)?, "b");
+    assert_eq!(cache.len(), 4);
+
+    // 已锁的绑定不读取作者声明和当前默认目录。
+    fs::write(dir.0.join("catalog.json"), "invalid").unwrap();
+    fs::write(dir.0.join("core.json"), "invalid").unwrap();
+    let restored = Bundle::load(&dir.0, Some(&lock), &mut cache)?;
+    assert_eq!(restored.snapshot(), first.snapshot());
+    let mut c = join(&restored, "c");
+    let guests = dir.0.join("target/guests");
+    fs::copy(guests.join("reverse.wasm"), guests.join("rotate.wasm")).unwrap();
+    let err = Bundle::load(&dir.0, Some(&lock), &mut cache).err().unwrap();
+    assert!(err.contains("turn") && err.contains("SHA-256"), "{err}");
+
+    fs::copy(Path::new(ROOT).join("core.json"), dir.0.join("core.json")).unwrap();
+    dir.write("catalog.json", &original);
+    let mut d = join(&load(&mut cache)?, "d");
+    assert_eq!(cache.len(), 4, "同一份代码换路径不应多编译一次");
+    for room in [&mut a, &mut b, &mut c, &mut d] {
+        submit(room, "set", json!([2, 3]))?;
+    }
+    turn(&mut a, 1, [-3, 2]);
+    turn(&mut b, 1, [3, -2]);
+    turn(&mut c, 1, [-3, 2]);
+    turn(&mut d, 1, [3, -2]);
+    Ok(())
+}
+
+#[test]
+fn the_guests_check_the_initial_value_again_on_a_warm_cache() -> Result<(), String> {
+    let dir = Directory::copy();
+    let mut spec = dir.read("core.json");
+    let mut cache = Cache::new();
+    Bundle::load(&dir.0, None, &mut cache)?;
+    // C 和 Haskell 各自解释坐标。标签相同也不能接受错误维数、类型和范围。
+    for action in ["set", "run"] {
+        spec["actions"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|a| a["id"] == action);
+        for invalid in [
+            json!([2]),
+            json!("test"),
+            json!([-1000001, 0]),
+            json!([1, 2.5]),
+        ] {
+            spec["state"]["initial"] = invalid;
+            dir.write("core.json", &spec);
+            let why = Bundle::load(&dir.0, None, &mut cache).err().unwrap();
+            assert!(
+                why.contains("initial state") && why.contains(action),
+                "{why}"
+            );
+        }
+        spec = serde_json::from_str(include_str!("../core.json")).unwrap();
+    }
+    spec["state"]["initial"] = json!([3, 7]);
+    dir.write("core.json", &spec);
+    let mut restored = join(&Bundle::load(&dir.0, None, &mut cache)?, "valid");
+    turn(&mut restored, 1, [-7, 3]);
+    assert_eq!(cache.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn a_named_task_never_falls_back_and_an_unselected_file_is_not_required() -> Result<(), String> {
+    let dir = Directory::copy();
+    let mut cache = Cache::new();
+    let mut spec = dir.read("core.json");
+    spec["tasks"][0]["source"] = json!({"module":"back"});
+    dir.write("core.json", &spec);
+    let guests = dir.0.join("target/guests");
+    fs::remove_file(guests.join("rotate.wasm")).unwrap();
+    let selected = Bundle::load(&dir.0, None, &mut cache)?;
+    assert_eq!(cache.len(), 3);
+    let mut live = join(&selected, "running");
+    fs::remove_file(guests.join("reverse.wasm")).unwrap();
+    fs::copy(
+        Path::new(ROOT).join("target/guests/rotate.wasm"),
+        guests.join("rotate.wasm"),
+    )
+    .unwrap();
+    let err = Bundle::load(&dir.0, None, &mut cache).err().unwrap();
+    for part in ["coordinates", "position", "back", "reverse.wasm"] {
+        assert!(err.contains(part), "{err}");
+    }
+    submit(&mut live, "set", json!([5, 1]))?;
+    turn(&mut live, 1, [1, -5]);
+    Ok(())
+}
+
+#[test]
+fn a_lock_must_be_closed_and_complete_and_missing_bytes_can_be_restored() -> Result<(), String> {
+    let dir = Directory::copy();
+    let lock = dir.0.join("pinned.json");
+    let mut cache = Cache::new();
+    let live = Bundle::load(&dir.0, None, &mut cache)?;
+    let original: Value = serde_json::from_str(live.snapshot()).unwrap();
+    let reload = |cache: &mut Cache| Bundle::load(&dir.0, Some(&lock), cache);
+    let mut bad = original.clone();
+    bad["modules"][0]["source"]["sha256"] = Value::Null;
+    dir.write("pinned.json", &bad);
+    assert!(reload(&mut cache).err().unwrap().contains("SHA-256"));
+    let mut bad = original.clone();
+    bad["core"]["tasks"][0]["source"] = json!({"default":"motion"});
+    dir.write("pinned.json", &bad);
+    assert!(reload(&mut cache).err().unwrap().contains("默认"));
+    let mut bad = original.clone();
+    bad["modules"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"extra","source":{"file":"absent.wasm"}}));
+    dir.write("pinned.json", &bad);
+    assert!(reload(&mut cache).err().unwrap().contains("未使用"));
+    dir.write("pinned.json", &original);
+    let guest = dir.0.join("target/guests/set.wasm");
+    fs::remove_file(&guest).unwrap();
+    let why = reload(&mut cache).err().unwrap();
+    assert!(why.contains("store") && why.contains("set.wasm"), "{why}");
+    fs::copy(Path::new(ROOT).join("target/guests/set.wasm"), guest).unwrap();
+    assert_eq!(reload(&mut cache)?.snapshot(), live.snapshot());
+    assert_eq!(cache.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn invalid_declarations_fail_before_the_host_serves_a_room() {
+    let dir = Directory::copy();
+    let mut cache = Cache::new();
+    let mut reject = |file: &str, document: &Value, part: &str| {
+        dir.write(file, document);
+        let reason = Bundle::load(&dir.0, None, &mut cache)
+            .err()
+            .expect("损坏的声明应被拒绝");
+        assert!(reason.contains(part), "{reason}");
+    };
+    let catalog = dir.read("catalog.json");
+    let mut bad = catalog.clone();
+    bad["defaults"] = json!([]);
+    reject("catalog.json", &bad, "motion");
+    bad["defaults"] = json!([{"slot":"motion","module":"turn"},{"slot":"motion","module":"back"}]);
+    reject("catalog.json", &bad, "重复");
+    let mut bad = catalog.clone();
+    bad["modules"]
+        .as_array_mut()
+        .unwrap()
+        .push(catalog["modules"][0].clone());
+    reject("catalog.json", &bad, "重复");
+    dir.write("catalog.json", &catalog);
+    let original = dir.read("core.json");
+    let mut bad = original.clone();
+    bad["actions"][1]["steps"] = json!([]);
+    reject("core.json", &bad, "run");
+    bad["actions"][1]["steps"] = json!([{"module":"command"},{"module":"command"}]);
+    reject("core.json", &bad, "格式不匹配");
+    let mut bad = original.clone();
+    bad["tasks"][0]["source"] = json!({"module":"store"});
+    reject("core.json", &bad, "position");
+    let mut bad = original.clone();
+    bad["actions"][0]["steps"] = json!([{"module":"store","default":"motion"}]);
+    reject("core.json", &bad, "core.json");
+    let mut bad = original;
+    bad["state"]["initial"] = json!("a".repeat(8192));
+    reject("core.json", &bad, "8 KiB");
+}

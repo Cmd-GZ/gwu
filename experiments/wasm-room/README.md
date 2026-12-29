@@ -1,0 +1,80 @@
+# 不加载表达式模块的 Wasm 房间
+
+[开发路线](../../docs/roadmap.md) · [通信约定](../../docs/specs/protocol.md) · [模块接口](../../docs/specs/module-api.md) · [ADR 0006](../../docs/decisions/0006-wasm-modules.md)
+
+这个实验用三个独立编译的模块重复[向量房间](../../crates/roomserver/tests/vectors.rs)的验收。操作者只提交一次向量，房间随后自行旋转。还可以发出 `/swap`，让 Haskell 模块根据当前坐标生成交换后的向量，再交给已有 C 模块写入房间状态。命令的实现、坐标范围和旋转方向都在客体中。宿主只负责装配和驱动。
+
+## 在本机运行
+
+从仓库根目录执行。需要 Rust 2024、Bash、`wasm32-wasi-clang` 和 `wasm32-wasi-ghc`。后两者用于生成示例模块。测试用到实际文件，缺少文件会报错。
+
+```sh
+cd experiments/wasm-room
+./build-guests.sh
+cargo test --release --locked
+cargo build --release --locked
+room=../target/release/gwu-wasm-room
+"$room" check .
+"$room" stdio . lab 1000
+```
+
+最后一条命令以 `lab` 为房间名，每 1000 毫秒推进一拍。逐行输入下面两条消息，第二行之后保持管道打开。
+
+```jsonl
+{"type":"join","room":"lab"}
+{"type":"submit","action":"set","payload":[2,3]}
+```
+
+在 `accepted` 之后可以依次看到 `[-3,2]`、`[-2,-3]`、`[3,-2]` 等主动更新。时钟从宿主启动时开始推进，首次更新的编号取决于输入时刻。接着可预览和提交命令。
+
+```jsonl
+{"type":"preview","action":"run","payload":"/swap"}
+{"type":"submit","action":"run","payload":"/swap"}
+```
+
+预览不会提交状态或消耗编号。若两次操作之间有时钟推进，正式提交会读到新坐标。关闭标准输入即可结束。只有不含定时任务的房间才可以省略每拍毫秒数。
+
+## 装配与替换
+
+- [core.json](core.json) 由作者选择状态格式及初值、公开动作、处理步骤和定时任务。`set`、`run` 是两个对外动作，`store`、`command` 仅用于内部装配。一次动作的所有步骤共享候选状态。
+- [catalog.json](catalog.json) 由部署方指定模块文件和默认选择。`motion` 默认绑定 `turn`。把该项的 `module` 改成 `back`，重新装配后就会顺时针旋转。显式指定 `module` 的绑定不受默认选择影响。
+- [装配器](src/manifest.rs)先确定实际使用的模块，只读取选中的文件。每个模块在装配时返回自己的接口描述。[注册表](../../crates/framework/src/registry.rs)检查入口、相邻格式、预览能力和流的输出格式。状态格式与初值由适配器和模块共同核验。
+- [Bundle](src/lib.rs) 保留已校验的配置及模块构造器，`open` 为新房间创建独立状态、编号、时钟和绑定实例。默认开放全部声明的动作。嵌入方可在第一条客户端消息到达前调用 `Session::set_rules` 收窄权限。目录变化只影响重新装配的结果。
+
+### 锁定一次选择
+
+仍在 `experiments/wasm-room` 内运行以下命令。生成的快照位于忽略的构建目录中。
+
+```sh
+"$room" lock . > target/room.lock.json
+"$room" --locked target/room.lock.json check .
+"$room" --locked target/room.lock.json stdio . lab 1000
+```
+
+快照展开默认项，仅记录被选中的模块、相对路径、SHA-256 和完整 Core 声明。锁定加载直接使用这份快照，不读取当前的 `core.json` 或 `catalog.json`。文件仍须存在，缺失或内容有变化时明确拒绝。恢复原文件即可重试。它保留的是开房所需的初始配置，没有保存进行中的房间状态、已发消息、宿主节拍或外部权限调整。
+
+同一次装配中，[文件读取器](../wasm-host/src/artifact.rs)对同一规范路径只读取一次，每个引用仍单独检查大小和摘要。不同文件不会同时冻结。部署方若要保证一整套更新同时生效，应先准备独立目录或指定完整的锁文件。
+
+### 两层复用
+
+```sh
+cargo run --release --locked --example reuse
+```
+
+[测量程序](examples/reuse.rs)报告 11 轮中位数。每轮以新的引擎缓存启动，磁盘文件可能已被操作系统缓存。首次装配、同代码重新装配、已绑定对象再次开房、仅改权限、更换一个任务模块分别计时。随后在同一房间测一次向量输入、一次跨语言命令和一次时钟推进。调用计时含 Wasm 实例创建和数据交换，不含终端收发。
+
+[Cache](../wasm-host/src/lib.rs) 按完整 Wasm 字节判等，跨目录复用相同代码。表中原始字节数只统计用于判等的文件内容，不代表引擎实际占用的内存。重复装配仍读取文件、检查摘要、核验入口和初值。直接使用同一份 `Bundle` 开房则不再接触磁盘。两种路径都不共享可写线性内存。每次调用创建新的实例，持久变化只能通过返回值交给房间。
+
+## 目前试用的调用约定
+
+[适配器](src/adapter.rs) 在已有单缓冲区接口上使用 `room-json/v1`。同一模块导出 `memory`、`malloc`、`_initialize`、`gwu_describe_v1` 和相应的执行入口。描述与执行函数均为 `(ptr, len, capacity, option) -> i32`。成功时在原缓冲区写入 UTF-8 JSON 并返回正字节数，负数的绝对值表示 UTF-8 诊断长度。零和越界长度均视为错误。
+
+| 入口 | 输入 | 输出 |
+|---|---|---|
+| `gwu_describe_v1` | 房间初值的紧凑 JSON，`option = 0` | 以 `abi`、`kind`、`state`、`output` 声明接口。`step` 另需 `input`，可声明 `preview` 与 `meta`。模块可直接拒绝不合法的初值。 |
+| `gwu_apply_v1` | 当前候选状态与动作载荷各序列化一次，紧密相接 | 必须有 `payload`，可附带 `next` |
+| `gwu_tick_v1` | 当前候选状态与下一拍编号各序列化一次，紧密相接 | 可选 `next` 和 `payload`。省略 `payload` 时不发事件。 |
+
+两个执行入口的 `option` 是第一段的**字节长度**。省略 `next` 保持当前状态，显式返回 `"next":null` 则把状态设成 JSON 空值。相同的区别也适用于任务是否发送值为 `null` 的事件。任一步拒绝或返回错误结构，房间丢弃该次候选变化。示例 [C 模块](guests/vector.c) 限定向量由两个介于负一百万和正一百万之间的整数组成。[Haskell 模块](guests/Swap.hs) 只解释自己的命令和这份状态。
+
+当前试验将单次交换限制为 16 KiB，状态最多 8 KiB。单个文件上限 8 MiB，作者声明和目录各限 256 KiB，锁定清单限 1 MiB。仅用于本地可信目录。摘要用于识别版本，无法认证发布者。所有绑定都能读取本房间的完整状态，尚无面向第三方上传的权限隔离、远程下载、磁盘预编译或通用状态迁移。此处的文件格式、JSON 编码和 ABI 均未冻结。

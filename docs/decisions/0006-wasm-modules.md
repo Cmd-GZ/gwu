@@ -1,6 +1,6 @@
 # ADR 0006　跨语言模块以 WebAssembly 交付
 
-**已采纳** · [架构决策索引](../design/00-overview.md#架构决策索引) · [可运行实验](../../experiments/wasm-powers/README.md)
+**已采纳** · [架构决策索引](../design/00-overview.md#架构决策索引) · [房间装配实验](../../experiments/wasm-room/README.md) · [乘方实验](../../experiments/wasm-powers/README.md)
 
 ## 决策
 

@@ -20,7 +20,8 @@
 | 没有玩家输入时会怎样 | [宿主](../crates/roomserver/src/driver.rs)有独立计时循环。[向量测试](../crates/roomserver/tests/vectors.rs)覆盖一次提交后保持连接且无新输入、关闭全部动作、断连后推进、重连及双房间隔离。 |
 | 提取内置逻辑会影响谁 | 同一测试用相同的消息分别调用内置 `/swap` 和两段组合。客户端只看到 `run`，无法调用内部模块。清单、状态、预览、拒绝和提交编号一致。 |
 | 一个动作能否接收多个字段 | [位移实验](../crates/roomserver/tests/structured_input.rs)按动作元数据构造参数。处理器一次校验坐标轴与位移，从房间读取起点。预览与提交走相同路径。 |
-| 跨语言是否必须借用公式 | [独立字节流测试](../experiments/wasm-host/tests/byte_route.rs)把 Rust 和 Wasm 模块串起来传递原始字节。[乘方对照](../experiments/wasm-powers/src/tests.rs)另将 Haskell 和 C 组成的求值管线接入同一个框架。 |
+| 跨语言是否必须借用公式 | [Wasm 房间](../experiments/wasm-room/README.md)仅靠声明装配 C 写入、Haskell 命令和独立的定时任务。[标准输入输出测试](../experiments/wasm-room/tests/stdio.rs)通过真实进程复核无输入推进。[字节流测试](../experiments/wasm-host/tests/byte_route.rs)另验证非 JSON 的原始字节。 |
+| 替换文件会影响旧房间吗 | [装配测试](../experiments/wasm-room/tests/bundles.rs)覆盖显式选择、默认项升级、快照恢复、缺件与缓存命中后的复核。只读代码可以复用，每次调用使用新的 Wasm 实例。 |
 
 独立复核运行 `python3 tools/check-isolation.py`。其余验证命令见[项目首页](../README.md)。根工作区的绿灯只覆盖公共层。未生成 Wasm 客体、没有图形环境或未连接真机时，应分别标明哪些验证没有执行。
 
@@ -34,7 +35,7 @@
 ## 继续推进的顺序
 
 1. 用不同用途的真实模块复核当前接口。先确认替换单一实现只影响局部。需要新能力时，用实际调用方证明应放在内部函数、可替换依赖、公开动作还是宿主任务。
-2. 在这个边界内验证通用声明到跨语言模块的装配。检查缺包、版本不符、缓存重用与可写状态隔离。保留 [ADR 0006](decisions/0006-wasm-modules.md) 的 Wasm 交付方向。允许早期内部实现直接使用本地语言。
+2. 用相同的客户端消息复核进程内实现与独立交付的 Wasm 模块能否互换。检查装配期间的文件一致性、长期运行时的旧版本回收与房间隔离。[ADR 0006](decisions/0006-wasm-modules.md)确定了交付方向，当前实验使用的具体调用约定仍可调整。
 3. 再决定正式数学模块选型。需要对照完整语法、错误位置、数值语义和目标设备成本。继续开发客户端与完整对局前，先定义进入房间、规则生效、对局状态改变和退出的验收场景。
 
 ## 原型之后的验证议题

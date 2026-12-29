@@ -73,13 +73,9 @@ impl<'a, S, P> Registry<'a, S, P> {
         defaults: &Defaults,
         path: &str,
     ) -> Result<(&str, &Entry<'a, S, P>), String> {
-        let id = match source {
-            Source::Module(id) => id,
-            Source::Default(slot) => defaults
-                .get(slot)
-                .filter(|_| !slot.trim().is_empty())
-                .ok_or_else(|| format!("{path} 缺少默认项「{slot}」"))?,
-        };
+        let id = source
+            .resolve(defaults)
+            .map_err(|e| format!("{path} {e}"))?;
         self.entries
             .get_key_value(id)
             .map(|(k, v)| (k.as_str(), v))

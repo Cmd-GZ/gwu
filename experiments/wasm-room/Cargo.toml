@@ -1,0 +1,16 @@
+[package]
+name = "gwu-wasm-room"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+gwu-framework = { path = "../../crates/framework" }
+gwu-protocol = { path = "../../crates/protocol" }
+gwu-roomserver = { path = "../../crates/roomserver" }
+gwu-wasm-host.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+wat = "1"

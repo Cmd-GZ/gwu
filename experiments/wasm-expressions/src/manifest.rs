@@ -1,13 +1,11 @@
 //! 本地清单与锁定快照。只读取显式选择的文件，校验和编译使用同一份字节。
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::io::Read;
-use std::path::{Component, Path};
+use std::path::Path;
 
 use gwu_expressions::{Function, Mode, Plan};
+use gwu_wasm_host::artifact::{Files, Source, read};
 use gwu_wasm_host::{Cache, Guest, MAX_MODULE};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{Lab, Modules, pack, pipeline};
 
@@ -47,13 +45,6 @@ struct Profile {
     required_functions: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Source {
-    file: String,
-    sha256: Option<String>,
-}
-
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum Role {
@@ -83,57 +74,8 @@ struct Pack {
     source: Source,
 }
 
-fn read(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
-    if !path.is_file() {
-        return Err(format!("缺少文件 {}", path.display()));
-    }
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("{}，{e}", path.display()))?;
-    if bytes.len() > limit {
-        return Err(format!("文件过大 {}", path.display()));
-    }
-    Ok(bytes)
-}
-
-impl Source {
-    fn load(&mut self, root: &Path, locked: bool, limit: usize) -> Result<Vec<u8>, String> {
-        let relative = Path::new(&self.file);
-        if !relative
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
-        {
-            return Err(format!("需要相对文件路径 {}", self.file));
-        }
-        let path = root
-            .join(relative)
-            .canonicalize()
-            .map_err(|e| format!("{}，{e}", self.file))?;
-        if !path.starts_with(root) {
-            return Err(format!("文件不在本地实验目录内 {}", self.file));
-        }
-        let bytes = read(&path, limit)?;
-        let digest = format!("{:x}", Sha256::digest(&bytes));
-        match &self.sha256 {
-            Some(expected) if *expected != digest => {
-                return Err(format!("{} 的 SHA-256 与声明不符", self.file));
-            }
-            None if locked => return Err(format!("{} 未锁定 SHA-256", self.file)),
-            _ => self.sha256 = Some(digest),
-        }
-        Ok(bytes)
-    }
-}
-
 impl Module {
-    fn bind(
-        &mut self,
-        root: &Path,
-        locked: bool,
-        role: Role,
-        cache: &mut Cache,
-    ) -> Result<Guest, String> {
+    fn bind(&mut self, inputs: &mut Files, role: Role, cache: &mut Cache) -> Result<Guest, String> {
         let prefix = match role {
             Role::Parser => "gwu_parse_",
             Role::Evaluator => "gwu_eval_",
@@ -157,9 +99,9 @@ impl Module {
         {
             return Err(format!("不支持原文位置格式「{format}」"));
         }
-        let bytes = self.source.load(root, locked, MAX_MODULE)?;
+        let bytes = inputs.load(&mut self.source, MAX_MODULE)?;
         cache
-            .bind(&bytes, &self.entry)
+            .bind(bytes, &self.entry)
             .map_err(|e| format!("{}，{e}", self.source.file))
     }
 }
@@ -184,6 +126,7 @@ pub fn load<C, V>(
         .canonicalize()
         .map_err(|e| format!("{}，{e}", root.display()))?;
     let locked = lock.is_some();
+    let mut inputs = Files::new(&root, locked)?;
     let manifest_path = root.join("core.json");
     let path = lock.unwrap_or(&manifest_path);
     let limit = if locked { MAX_LOCK } else { MAX_JSON };
@@ -239,7 +182,7 @@ pub fn load<C, V>(
                 continue;
             }
             let guest = module
-                .bind(&root, locked, role, cache)
+                .bind(&mut inputs, role, cache)
                 .map_err(|e| format!("{path}，{e}"))?;
             match role {
                 Role::Parser => pipeline::parser(
@@ -266,10 +209,9 @@ pub fn load<C, V>(
                     .iter_mut()
                     .find(|p| p.id == *id)
                     .ok_or_else(|| format!("{path}未声明"))?;
-                let functions = package
-                    .source
-                    .load(&root, locked, MAX_JSON)
-                    .and_then(|bytes| pack::load(&bytes))
+                let functions = inputs
+                    .load(&mut package.source, MAX_JSON)
+                    .and_then(pack::load)
                     .map_err(|e| format!("{path}，{e}"))?;
                 registry.register_pack(id, functions.clone())?;
                 packs.insert(id.clone(), functions);

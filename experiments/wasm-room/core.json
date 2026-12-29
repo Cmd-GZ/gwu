@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "coordinates",
+  "state": { "format": "vec2i/v1", "initial": [0, 0] },
+  "actions": [
+    {
+      "id": "set",
+      "input": "vec2i/v1",
+      "output": "vec2i/v1",
+      "preview": true,
+      "steps": [{ "module": "store" }]
+    },
+    {
+      "id": "run",
+      "input": "command/v1",
+      "output": "vec2i/v1",
+      "preview": true,
+      "steps": [{ "module": "command" }, { "module": "store" }]
+    }
+  ],
+  "tasks": [
+    { "stream": "position", "source": { "default": "motion" }, "output": "vec2i/v1" }
+  ]
+}

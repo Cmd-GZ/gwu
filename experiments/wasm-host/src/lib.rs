@@ -5,6 +5,8 @@ use wasmi::{
     StoreLimitsBuilder, ValType::I32,
 };
 
+pub mod artifact;
+
 #[cfg(test)]
 mod tests;
 
@@ -56,6 +58,11 @@ impl Cache {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// 只统计缓存用于判等的 Wasm 原始字节。引擎内部表示和实例内存不计入。
+    pub fn source_bytes(&self) -> usize {
+        self.entries.keys().map(Vec::len).sum()
     }
 
     pub fn bind(&mut self, bytes: &[u8], entry: &str) -> Result<Guest> {
