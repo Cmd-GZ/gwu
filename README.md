@@ -9,15 +9,35 @@ Graphwar Universe (GWU) 是一个以数学函数弹道对战游戏 [Graphwar](ht
 
 ## 当前状态
 
-项目目前处于架构设计与原型准备阶段。[RoomServer 入口](crates/roomserver/src/main.rs) 仅作为最小占位程序输出版本号并退出，房间运行时、表达式求值引擎、网络层及图形客户端尚未实现。
+项目处于原型阶段。[乘方实验](crates/roomserver/examples/powers/main.rs) 已能在本地验证解析分组、求值与模块接口匹配。[RoomServer 入口](crates/roomserver/src/main.rs) 仍只输出版本号，房间运行时、网络层及图形客户端尚未实现。
 
 ## 本地运行
 
-需要支持 Rust 2024 Edition 的工具链。在仓库根目录执行：
+需要支持 Rust 2024 Edition 的工具链。在仓库根目录运行第一个实验。
 
 ```sh
-cargo run -p gwu-roomserver
+cargo run -p gwu-roomserver --example powers
 ```
+
+默认输入是 `2^3^2`。同一行的语法树（用括号显示分组）和前缀序列各自求值，结果应当相同。
+
+```text
+右结合   (2^(3^2)) = 512   pow 2 pow 3 2 = 512
+左结合   ((2^3)^2) = 64   pow pow 2 3 2 = 64
+```
+
+给左边的乘方加上括号，再看两行结果。也可以用 `--mismatch` 故意把前缀解析器接到只接受语法树的求值器上，观察程序在绑定时报告错误并以非零状态退出。
+
+```sh
+cargo run -p gwu-roomserver --example powers -- '(2^3)^2'
+cargo run -p gwu-roomserver --example powers -- --mismatch
+```
+
+实验只接受非负整数、`^`、圆括号和空白，输入最长 256 字节。整数和中间结果使用 `u32`，溢出时报错，`0^0` 取 `1`。这些约定仅用于本实验。
+
+读代码可以从 [`power` 中的 `match`](crates/roomserver/examples/powers/parser.rs) 开始。左结合只读取紧邻的操作数，右结合递归解析整个右侧。两种表示各自实现 `Build`，分别由 [AST 求值器](crates/roomserver/examples/powers/ast.rs) 递归求值、[前缀求值器](crates/roomserver/examples/powers/prefix.rs) 从右向左扫描求值。
+
+运行 `cargo test --workspace` 可检查[验收样例](crates/roomserver/examples/powers/tests.rs)。运行 `cargo run -p gwu-roomserver` 可查看 RoomServer 版本号。
 
 ## 文档索引
 
