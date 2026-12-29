@@ -151,7 +151,6 @@ fn resolve(
         return Err("需要第一版 Core 声明".into());
     }
     let mut needed = Bindings::new();
-    let mut next = 0;
     let mut select = |item: &mut Selection, path: &str| -> Result<String, String> {
         let (source, field) = match item {
             Selection::Module { module, field } => (Source::Module(module.clone()), field.clone()),
@@ -170,9 +169,9 @@ fn resolve(
             .or_default()
             .entry(field.clone())
             .or_insert_with(|| {
-                next += 1;
+                // 两个标识都可包含括号、引号等字符。分别转义，避免歧义和位置编号。
                 let name = match &field {
-                    Some(key) => format!("{next} {id} [{key}]"),
+                    Some(key) => format!("{id:?}，字段 {key:?}"),
                     None => id.to_owned(),
                 };
                 Binding {

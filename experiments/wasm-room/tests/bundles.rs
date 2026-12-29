@@ -205,6 +205,44 @@ fn one_binary_binds_to_two_coordinates_without_seeing_neighboring_fields() -> Re
 }
 
 #[test]
+fn field_diagnostics_do_not_depend_on_unrelated_action_order() -> Result<(), String> {
+    let dir = Directory::copy();
+    let mut catalog = dir.read("catalog.json");
+    let mut alias = catalog["modules"][0].clone();
+    alias["id"] = json!("store [a]");
+    catalog["modules"].as_array_mut().unwrap().push(alias);
+    dir.write("catalog.json", &catalog);
+
+    let mut spec = dir.read("core.json");
+    // 直接用方括号拼接标识会把这两个绑定都写成 store [a] [b]。
+    spec["state"] = json!({"fields":[
+        {"id":"a] [b","format":"vec2i/v1","initial":[2,3]},
+        {"id":"b","format":"vec2i/v1","initial":[4,5]}
+    ]});
+    spec["actions"][0]["steps"] = json!([{"module":"store","field":"a] [b"}]);
+    spec["actions"][1] = spec["actions"][0].clone();
+    spec["actions"][1]["id"] = json!("other");
+    spec["actions"][1]["steps"] = json!([{"module":"store [a]","field":"b"}]);
+    spec["tasks"] = json!([]);
+    let mut cache = Cache::new();
+    let mut check = |declaration: &Value| -> Result<String, String> {
+        dir.write("core.json", declaration);
+        let mut live = Bundle::load(&dir.0, None, &mut cache)?.open("lab")?;
+        live.handle(Request::Join { room: "lab".into() })?;
+        let error = submit(&mut live, "set", json!("bad")).unwrap_err();
+        assert_ne!(error, submit(&mut live, "other", json!("bad")).unwrap_err());
+        assert_eq!(submit(&mut live, "set", json!([7, 8]))?.0, 1);
+        assert_eq!(live.room().state(), &json!({"a] [b":[7,8],"b":[4,5]}));
+        Ok(error)
+    };
+    let before = check(&spec)?;
+    spec["actions"].as_array_mut().unwrap().reverse();
+    assert_eq!(check(&spec)?, before);
+    assert_eq!(cache.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn a_new_default_and_an_in_place_replacement_cannot_rebind_an_open_room_or_lock()
 -> Result<(), String> {
     let dir = Directory::copy();
