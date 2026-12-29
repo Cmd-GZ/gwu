@@ -115,6 +115,23 @@ fn capacity_is_a_byte_limit_for_both_allocation_and_reply() -> Result<()> {
 }
 
 #[test]
+fn binary_replies_are_raw_but_diagnostics_and_text_require_utf8() -> Result<()> {
+    let bytes = wat::parse_str(sample("", "local.get 3"))?;
+    let guest = Cache::new().bind(&bytes, ENTRY)?;
+    let raw = [0xff, 0, 0x80];
+    assert_eq!(guest.call_bytes(&raw, 3, 3)?, raw);
+    let diagnostic = guest.call_bytes("π".as_bytes(), -2, 2).unwrap_err();
+    assert_eq!(diagnostic.to_string(), "π");
+    for error in [
+        guest.call_bytes(&raw, -3, 3).unwrap_err(),
+        guest.call_with_capacity("π", 1, 2).unwrap_err(),
+    ] {
+        assert!(error.is::<std::string::FromUtf8Error>(), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
 fn in_place_reply_and_diagnostics_obey_the_requested_capacity() -> Result<()> {
     // 把同一缓冲区中的输入右移一字节，前面补上 "!"。
     let wat = sample(

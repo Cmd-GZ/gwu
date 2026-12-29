@@ -1,13 +1,26 @@
 #include "functions.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static int failure(char *buf, int capacity, const char *message) {
+enum { MAX_STEPS = 512, MAX_POINTS = 513, RECORD = 9 };
+
+typedef struct {
+    Operation apply;     // 字面量为 NULL
+    unsigned slot;       // 第一个参数和运算结果共用这一格
+    double literal;
+} Instruction;
+
+static int reply(char *buf, int capacity, const char *message) {
     int length = (int)strlen(message);
     if (length > capacity) return 0;
     memcpy(buf, message, length);
-    return -length;
+    return length;
+}
+
+static int failure(char *buf, int capacity, const char *message) {
+    return -reply(buf, capacity, message);
 }
 
 static const Function *resolve(const char *token) {
@@ -27,10 +40,64 @@ static bool number(const char *token, double *value, bool coordinate) {
     return end != token && !*end && isfinite(*value);
 }
 
-// option 0 校验实现与元数，1 在指定点执行已由宿主按有效词表绑定的后缀指令。
+// 每次请求只做一次签名解析和栈检查，所有采样点共用同一条指令序列。
+static int compile(char *token, Instruction *code, char *buf, int capacity) {
+    unsigned depth = 0;
+    int count = 0;
+    for (; token; token = strtok(NULL, " ")) {
+        Operation apply = NULL;
+        double literal = 0;
+        if (token[0] == '#') {
+            if (!number(token + 1, &literal, false)) return failure(buf, capacity, "invalid number");
+        } else {
+            const Function *f = resolve(token);
+            if (!f || depth < f->arity) return failure(buf, capacity, "invalid application");
+            depth -= f->arity;
+            apply = f->apply;
+        }
+        if (depth >= MAX_STEPS) return failure(buf, capacity, "stack full");
+        if (count >= MAX_STEPS) return failure(buf, capacity, "too many instructions");
+        code[count++] = (Instruction){apply, depth++, literal};
+    }
+    return depth == 1 ? count : failure(buf, capacity, "invalid final stack");
+}
+
+static double execute(const Instruction *code, int count, const double *point) {
+    Value stack[MAX_STEPS];
+    for (int i = 0; i < count; ++i) {
+        Value *slot = stack + code[i].slot;
+        *slot = code[i].apply ? code[i].apply(slot, point) : real(code[i].literal);
+        if (!isfinite(slot->value)) return NAN;
+    }
+    return finish(stack[0]);
+}
+
+// option 0 校验实现与元数，1 执行单点文本请求，2 查询或执行 samples/v1。
 int gwu_eval_postfix_v1(char *buf, int length, int capacity, int option) {
-    if (length < 0 || length >= capacity || memchr(buf, '\0', (size_t)length)) return 0;
+    if (length < 0 || length > capacity) return 0;
+    double points[MAX_POINTS][2];
+    uint32_t n = 1;
+    if (option == 2) {
+        if (!length) return reply(buf, capacity, "samples/v1");
+        if (length < 4) return failure(buf, capacity, "missing sample count");
+        // Wasm 的 u32 和 f64 都是小端，坐标起点和回复里的浮点数可能未对齐。
+        memcpy(&n, buf, sizeof(n));
+        if (n < 1 || n > MAX_POINTS) return failure(buf, capacity, "invalid sample count");
+        int offset = (int)(sizeof(n) + n * sizeof(points[0]));
+        if (length <= offset) return failure(buf, capacity, "truncated samples");
+        memcpy(points, buf + sizeof(n), n * sizeof(points[0]));
+        for (uint32_t i = 0; i < n; ++i) {
+            if (!isfinite(points[i][0]) || !isfinite(points[i][1]))
+                return failure(buf, capacity, "invalid point");
+        }
+        // 移走二进制前缀，满缓冲区的请求也能在后缀末尾补零。
+        length -= offset;
+        memmove(buf, buf + offset, (size_t)length);
+    }
+    if (length >= capacity || memchr(buf, '\0', (size_t)length)) return 0;
     buf[length] = '\0';
+    if (option == 2 && (buf[0] == ' ' || buf[length - 1] == ' ' || strstr(buf, "  ")))
+        return failure(buf, capacity, "invalid instruction separator");
     char *token = strtok(buf, " ");
     if (option == 0) {
         for (; token; token = strtok(NULL, " ")) {
@@ -40,34 +107,31 @@ int gwu_eval_postfix_v1(char *buf, int length, int capacity, int option) {
                 return failure(buf, capacity, message);
             }
         }
-        if (capacity < 7) return 0;
-        memcpy(buf, "real/v1", 7);
-        return 7;
+        return reply(buf, capacity, "real/v1");
     }
-    double point[2];
-    Value stack[512];
-    if (option != 1 || !number(token, &point[0], true) || !number(strtok(NULL, " "), &point[1], true)) {
-        return failure(buf, capacity, "invalid point");
+    if (option == 1) {
+        if (!number(token, &points[0][0], true) || !number(strtok(NULL, " "), &points[0][1], true))
+            return failure(buf, capacity, "invalid point");
+        token = strtok(NULL, " ");
+    } else if (option != 2) {
+        return failure(buf, capacity, "invalid option");
     }
-    size_t depth = 0;
-    while ((token = strtok(NULL, " "))) {
-        Value value;
-        if (token[0] == '#') {
-            double n;
-            if (!number(token + 1, &n, false)) return failure(buf, capacity, "invalid number");
-            value = real(n);
-        } else {
-            const Function *f = resolve(token);
-            if (!f || depth < f->arity) return failure(buf, capacity, "invalid application");
-            depth -= f->arity;
-            value = f->apply(stack + depth, point);
+
+    Instruction code[MAX_STEPS];
+    int count = compile(token, code, buf, capacity);
+    if (count <= 0) return count;
+    if (option == 2) {
+        // 每个输入点占 16 字节，足够容纳对应的 9 字节回复。
+        for (uint32_t i = 0; i < n; ++i) {
+            double result = execute(code, count, points[i]);
+            char *record = buf + RECORD * i;
+            record[0] = !isfinite(result);
+            if (record[0]) result = 0;
+            memcpy(record + 1, &result, sizeof(result));
         }
-        if (!isfinite(value.value)) return failure(buf, capacity, "non-finite result");
-        if (depth >= sizeof(stack) / sizeof(stack[0])) return failure(buf, capacity, "stack full");
-        stack[depth++] = value;
+        return (int)n * RECORD;
     }
-    if (depth != 1) return failure(buf, capacity, "invalid final stack");
-    double result = finish(stack[0]);
+    double result = execute(code, count, points[0]);
     if (!isfinite(result)) return failure(buf, capacity, "non-finite result");
     int bytes = snprintf(buf, (size_t)capacity, "%.17g", result);
     return bytes > 0 && bytes < capacity ? bytes : 0;

@@ -62,8 +62,8 @@ fn grammar(table: ParserTable<'_>, implicit: Option<&str>) -> Result<String, Str
     Ok(result)
 }
 
-pub fn parser(
-    modules: &mut Modules,
+pub fn parser<C, V>(
+    modules: &mut Modules<C, V>,
     id: &str,
     guest: Guest,
     implicit: Option<String>,
@@ -118,17 +118,16 @@ pub fn check_pack(guest: &Guest, functions: &[Function<String>]) -> Result<(), S
 // 任何客体输出都必须重新按本局 ID、参数个数和栈深验证，不能直接调用实现名。
 fn link(
     postfix: &str,
-    point: &Point,
     functions: &BTreeMap<String, Implementation<String>>,
 ) -> Result<String, String> {
-    if !point.x.is_finite() || !point.y.is_finite() {
-        return Err("求值点必须有限".into());
-    }
-    let mut request = format!("{:e} {:e}", point.x, point.y);
+    let mut request = String::new();
     let mut depth = 0usize;
     for (index, token) in postfix.split(' ').enumerate() {
         if index >= 2 * MAX_SOURCE {
             return Err("后缀指令过多".into());
+        }
+        if index > 0 {
+            request.push(' ');
         }
         if let Some(n) = token.strip_prefix('#') {
             if !n.bytes().all(|b| b.is_ascii_digit() || b == b'.')
@@ -136,7 +135,7 @@ fn link(
             {
                 return Err("非法数字字面量".into());
             }
-            write!(request, " #{n}").unwrap();
+            write!(request, "#{n}").unwrap();
         } else {
             let (id, count) = token
                 .strip_prefix('@')
@@ -151,7 +150,7 @@ fn link(
             depth = depth
                 .checked_sub(usize::from(function.arity))
                 .ok_or("后缀指令缺少操作数")?;
-            write!(request, " @{}/{count}", function.apply).unwrap();
+            write!(request, "@{}/{count}", function.apply).unwrap();
         }
         depth += 1;
         if request.len() >= BUFFER {
@@ -164,17 +163,28 @@ fn link(
     Ok(request)
 }
 
-pub fn evaluator(modules: &mut Modules, id: &str, guest: Guest) -> Result<(), String> {
-    modules.register_function_evaluator(id, move |point, Postfix(postfix), functions| {
-        let request = link(&postfix, point, functions)?;
+pub fn evaluator<C, V>(
+    modules: &mut Modules<C, V>,
+    id: &str,
+    run: impl Fn(&C, &str) -> Result<V, String> + 'static,
+) -> Result<(), String> {
+    modules.register_function_evaluator(id, move |context, Postfix(postfix), functions| {
+        let program = link(&postfix, functions)?;
+        let value = run(context, &program)?;
+        Ok(Answer { postfix, value })
+    })
+}
+
+pub fn scalar(modules: &mut Modules<Point, f64>, id: &str, guest: Guest) -> Result<(), String> {
+    evaluator(modules, id, move |point, program| {
+        let request = format!("{:e} {:e} {program}", point.x, point.y);
         let reply = guest
             .call_with_capacity(&request, 1, BUFFER)
             .map_err(|e| e.to_string())?;
-        let value = reply
+        reply
             .parse::<f64>()
             .ok()
             .filter(|x| x.is_finite())
-            .ok_or("求值结果不是有限实数")?;
-        Ok(Answer { postfix, value })
+            .ok_or_else(|| "求值结果不是有限实数".into())
     })
 }

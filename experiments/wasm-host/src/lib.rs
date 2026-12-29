@@ -121,8 +121,14 @@ impl Guest {
         self.call_with_capacity(input, option, CAPACITY)
     }
 
-    /// 输入和回复共用一个缓冲区。协议适配器指定容量，范围为 1 到 65,536 字节。
+    /// 通过同一个字节接口交换 UTF-8 文本。
     pub fn call_with_capacity(&self, input: &str, option: i32, capacity: usize) -> Result<String> {
+        let reply = self.call_bytes(input.as_bytes(), option, capacity)?;
+        Ok(String::from_utf8(reply)?)
+    }
+
+    /// 输入和回复共用 1 到 65,536 字节的缓冲区。成功时保留原始字节，负长度表示 UTF-8 诊断。
+    pub fn call_bytes(&self, input: &[u8], option: i32, capacity: usize) -> Result<Vec<u8>> {
         if !(1..=MAX_BUFFER).contains(&capacity) {
             return Err(format!("模块缓冲区容量须在 1 到 {MAX_BUFFER} 字节之间").into());
         }
@@ -137,7 +143,7 @@ impl Guest {
         if ptr <= 0 || (ptr as usize) > memory.data_size(&store).saturating_sub(capacity) {
             return Err("模块缓冲区地址无效".into());
         }
-        memory.write(&mut store, ptr as usize, input.as_bytes())?;
+        memory.write(&mut store, ptr as usize, input)?;
         let args = (ptr, input.len() as i32, capacity as i32, option);
         let len = run.call(&mut store, args)?;
         let size = len.unsigned_abs() as usize;
@@ -146,9 +152,8 @@ impl Guest {
         }
         let mut reply = vec![0; size];
         memory.read(&store, ptr as usize, &mut reply)?;
-        let reply = String::from_utf8(reply)?;
         if len < 0 {
-            return Err(reply.into());
+            return Err(String::from_utf8(reply)?.into());
         }
         Ok(reply)
     }

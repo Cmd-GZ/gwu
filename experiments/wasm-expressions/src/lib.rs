@@ -2,6 +2,7 @@
 mod manifest;
 mod pack;
 mod pipeline;
+mod samples;
 
 use gwu_framework::{Core, Defaults, Registry, Room, Ruleset};
 use gwu_wasm_host::Cache;
@@ -14,24 +15,71 @@ pub struct Point {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Answer {
+pub struct Answer<V = f64> {
     pub postfix: String,
-    pub value: f64,
+    pub value: V,
 }
 
-type Modules = Registry<Point, Answer, String>;
+type Modules<C, V> = Registry<C, Answer<V>, String>;
 
-pub struct Lab {
-    registry: Modules,
+/// C 是开房时选定的求值点，V 是每次提交返回的数值或点列。
+pub struct Lab<C = Point, V = f64> {
+    registry: Modules<C, V>,
     core: Core,
     snapshot: String,
 }
 
 impl Lab {
     pub fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Result<Self, String> {
-        manifest::load(root, lock, cache)
+        manifest::load(root, lock, cache, pipeline::scalar)
     }
 
+    /// 仅批量实验要求求值器支持 samples/v1，标量实验仍可装配旧模块。
+    pub fn load_samples(
+        root: &Path,
+        lock: Option<&Path>,
+        cache: &mut Cache,
+    ) -> Result<SampleLab, String> {
+        manifest::load(root, lock, cache, samples::bind)
+    }
+
+    pub fn open(
+        &self,
+        rules: &Ruleset,
+        point: Point,
+    ) -> Result<Room<'_, Point, Answer, String>, String> {
+        point.validate()?;
+        self.open_with(rules, point)
+    }
+}
+
+impl Point {
+    fn validate(&self) -> Result<(), String> {
+        if self.x.is_finite() && self.y.is_finite() {
+            Ok(())
+        } else {
+            Err("求值点必须有限".into())
+        }
+    }
+}
+
+/// None 只表示对应点的数学结果非有限，保留该点的序号。
+pub type SampleLab = Lab<Vec<Point>, Vec<Option<f64>>>;
+pub type SampleRoom<'a> = Room<'a, Vec<Point>, Answer<Vec<Option<f64>>>, String>;
+
+impl SampleLab {
+    pub fn open(&self, rules: &Ruleset, points: Vec<Point>) -> Result<SampleRoom<'_>, String> {
+        if !(1..=samples::MAX_POINTS).contains(&points.len()) {
+            return Err(format!("每次需要 1 到 {} 个求值点", samples::MAX_POINTS));
+        }
+        for point in &points {
+            point.validate()?;
+        }
+        self.open_with(rules, points)
+    }
+}
+
+impl<C, V> Lab<C, V> {
     pub fn all_modes(&self) -> Ruleset {
         Ruleset::only(
             &self
@@ -43,13 +91,13 @@ impl Lab {
         )
     }
 
-    pub fn open(
+    fn open_with(
         &self,
         rules: &Ruleset,
-        point: Point,
-    ) -> Result<Room<'_, Point, Answer, String>, String> {
+        context: C,
+    ) -> Result<Room<'_, C, Answer<V>, String>, String> {
         self.registry
-            .open(&self.core, &Defaults::default(), rules, point)
+            .open(&self.core, &Defaults::default(), rules, context)
     }
 
     pub fn snapshot(&self) -> &str {

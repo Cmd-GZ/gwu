@@ -167,7 +167,14 @@ fn unique<'a>(kind: &str, names: impl Iterator<Item = &'a str>) -> Result<(), St
     Ok(())
 }
 
-pub fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Result<Lab, String> {
+type BindEvaluator<C, V> = fn(&mut Modules<C, V>, &str, Guest) -> Result<(), String>;
+
+pub fn load<C, V>(
+    root: &Path,
+    lock: Option<&Path>,
+    cache: &mut Cache,
+    bind: BindEvaluator<C, V>,
+) -> Result<Lab<C, V>, String> {
     let root = root
         .canonicalize()
         .map_err(|e| format!("{}，{e}", root.display()))?;
@@ -233,7 +240,7 @@ pub fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Result<Lab, 
                 Role::Evaluator => {
                     // 显式 packs: [] 也必须确认动态入口理解这套求值协议。
                     pipeline::check_pack(&guest, &[]).map_err(|e| format!("{path}，{e}"))?;
-                    pipeline::evaluator(&mut registry, id, guest.clone())?;
+                    bind(&mut registry, id, guest.clone()).map_err(|e| format!("{path}，{e}"))?;
                 }
             }
             guests.insert(id.clone(), guest);
