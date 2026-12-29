@@ -41,6 +41,12 @@ room=../target/release/gwu-wasm-room
 - [装配器](src/manifest.rs)先确定实际使用的模块，只读取选中的文件。每个模块在装配时返回自己的接口描述。[注册表](../../crates/framework/src/registry.rs)检查入口、相邻格式、预览能力和流的输出格式。状态格式与初值由适配器和模块共同核验。
 - [Bundle](src/lib.rs) 保留已校验的配置及模块构造器，`open` 为新房间创建独立状态、编号、时钟和绑定实例。默认开放全部声明的动作。嵌入方可在第一条客户端消息到达前调用 `Session::set_rules` 收窄权限。目录变化只影响重新装配的结果。
 
+### 在后台推进，按需公开结果
+
+将 `core.json` 中的 `tasks` 改为 `[{"source":{"default":"motion"}}]`，旋转任务仍会按时改变坐标。玩家不会在入房清单中看到 `position`，也不会收到旋转事件。此时 `/swap` 仍能读到旋转后的值。运行 `stdio` 仍须指定时钟间隔。
+
+`stream` 和 `output` 需要同时提供或同时省略。只写一项会在装配时失败。组件可以声明自己的输出格式，让不同 Core 选择是否发布。省略输出格式的定时组件只允许内部使用。[装配对照](tests/bundles.rs)验证同一份 C 客体在两种房间中都能运行。
+
 ### 给已有模块增加独立状态
 
 原例中每个模块都能访问同一对坐标。若要保存两对坐标，可以将 `core.json` 的 `state` 改为下面的对象，保持原来的模块二进制不变。
@@ -114,7 +120,7 @@ cargo run --release --locked --example reuse
 
 | 入口 | 输入 | 输出 |
 |---|---|---|
-| `gwu_describe_v1` | 所绑定初值的紧凑 JSON 或零字节，`option = 0` | 以 `abi`、`kind`、`output` 和可选的 `state` 声明接口。`step` 另需 `input`，可声明 `preview` 与 `meta`。模块可直接拒绝不合法的初值。 |
+| `gwu_describe_v1` | 所绑定初值的紧凑 JSON 或零字节，`option = 0` | 以 `abi`、`kind` 和可选的 `state` 声明接口。`step` 必须提供 `input` 和 `output`，可声明 `preview` 与 `meta`。`task` 仅在需要公开事件时必须有 `output`。组件可直接拒绝不合法的初值。 |
 | `gwu_apply_v1` | 当前候选状态与动作载荷各序列化一次，紧密相接 | 必须有 `payload`，可附带 `next` |
 | `gwu_tick_v1` | 当前候选状态与下一拍编号各序列化一次，紧密相接 | 可选 `next` 和 `payload`。省略 `payload` 时不发事件。 |
 

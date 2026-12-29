@@ -29,7 +29,7 @@ enum Descriptor {
     Task {
         abi: String,
         state: Option<String>,
-        output: String,
+        output: Option<String>,
     },
 }
 
@@ -169,7 +169,7 @@ pub(crate) fn register(
         }
         Descriptor::Task { output, .. } => {
             let adapter = bind(cache, "gwu_tick_v1", Value::Null)?;
-            registry.register_task(id, &output, move || Ok(adapter.clone()))
+            registry.register_task(id, output.as_deref(), move || Ok(adapter.clone()))
         }
     }
 }

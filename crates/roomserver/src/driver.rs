@@ -58,7 +58,7 @@ impl<S> Session<'_, S> {
         mut input: impl BufRead,
         mut output: impl Write,
     ) -> std::io::Result<()> {
-        if self.room.streams().next().is_some() {
+        if self.room.has_tasks() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "阻塞管道不能推进定时任务，请使用 drive 或由宿主调用 tick",

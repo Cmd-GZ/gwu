@@ -93,6 +93,26 @@ fn advance(session: &mut Session<'_, Vector>, room: &str, tick: u64, expected: V
     );
 }
 
+#[test]
+fn the_same_rotation_can_run_without_announcing_or_sending_a_stream() {
+    let (modules, route) = rotor();
+    let core = Core::new("silent", vec![route]).with_internal_task("rotate");
+    let room = modules
+        .open(&core, &Ruleset::all(&core), [2.0, 3.0])
+        .unwrap();
+    let mut session = Session::new("r", room).unwrap();
+    assert!(session.room().has_tasks());
+    // 没有公开流也不能让阻塞式管道把房间时钟暂停。
+    assert_eq!(
+        session.serve(&b""[..], Vec::new()).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert!(matches!(join(&mut session, "r"), Reply::Joined {streams, ..} if streams.is_empty()));
+    assert!(session.tick().unwrap().is_empty());
+    assert_eq!(session.room().state(), &[-3.0, 2.0]);
+    assert_eq!(session.room().clock(), 1);
+}
+
 const SET: &[u8] = br#"{"type":"submit","action":"set","payload":[2,3]}"#;
 
 #[test]

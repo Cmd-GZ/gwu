@@ -208,6 +208,52 @@ fn digits(initial: u8) -> gwu_framework::Room<'static, u8, u8> {
 }
 
 #[test]
+fn internal_tasks_share_the_tick_transaction_without_exposing_a_stream() {
+    let mut modules = Registry::default();
+    modules
+        .register_task("first", "byte/v1", || Ok(Digit(1)))
+        .unwrap();
+    modules
+        .register_task("read", "byte/v1", || Ok(Digit(0)))
+        .unwrap();
+    modules
+        .register_task("last", None, || Ok(Digit(2)))
+        .unwrap();
+    let core = Core::new("digits", vec![])
+        .with_internal_task("first")
+        .with_task("visible", "read", "byte/v1")
+        .with_internal_task("last");
+    let mut room = modules.open(&core, &Ruleset::all(&core), 0).unwrap();
+    assert!(room.has_tasks());
+    assert_eq!(
+        room.streams().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["visible"]
+    );
+    assert_eq!(
+        room.tick().unwrap(),
+        [Event {
+            tick: 1,
+            stream: "visible".into(),
+            payload: 1
+        }]
+    );
+    assert_eq!((*room.state(), room.clock()), (12, 1));
+    // 第二拍的最后一步溢出，先前的内部写入与待发事件一起丢弃。
+    let reason = room.tick().unwrap_err();
+    assert!(
+        reason.contains("last") && reason.contains("overflow"),
+        "{reason}"
+    );
+    assert_eq!((*room.state(), room.clock()), (12, 1));
+    let invalid = core.with_task("oops", "last", "byte/v1");
+    let err = modules
+        .open(&invalid, &Ruleset::all(&invalid), 0)
+        .err()
+        .unwrap();
+    assert!(err.contains("未声明公开输出"), "{err}");
+}
+
+#[test]
 fn ticks_follow_core_order_and_late_failure_rolls_back_the_whole_step() {
     let mut room = digits(0);
     let event = |tick, stream: &str, payload| Event {

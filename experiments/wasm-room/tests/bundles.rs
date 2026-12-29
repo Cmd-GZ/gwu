@@ -111,6 +111,47 @@ fn two_rooms_share_compiled_guests_but_never_state_clock_or_permissions() -> Res
 }
 
 #[test]
+fn a_core_can_keep_rotations_internal_without_recompiling_any_guest() -> Result<(), String> {
+    let dir = Directory::copy();
+    let mut cache = Cache::new();
+    let mut spec = dir.read("core.json");
+    let public = Bundle::load(&dir.0, None, &mut cache)?;
+    spec["tasks"][0] = json!({"source":{"default":"motion"}});
+    dir.write("core.json", &spec);
+    let silent = Bundle::load(&dir.0, None, &mut cache)?;
+    let path = dir.0.join("locked.json");
+    fs::write(&path, silent.snapshot()).unwrap();
+    let restored = Bundle::load(&dir.0, Some(&path), &mut cache)?;
+    assert_eq!(restored.snapshot(), silent.snapshot());
+    assert_eq!(cache.len(), 3);
+    let mut live = restored.open("r")?;
+    assert!(matches!(
+        live.handle(Request::Join {room:"r".into()})?,
+        Reply::Joined {actions, streams, ..} if streams.is_empty() && actions.len()==2
+    ));
+    assert!(live.room().has_tasks());
+    submit(&mut live, "set", json!([2, 3]))?;
+    assert!(live.tick()?.is_empty());
+    assert_eq!(live.room().state(), &json!([-3, 2]));
+    assert_eq!(
+        submit(&mut live, "run", json!("/swap"))?,
+        (2, json!([2, -3]))
+    );
+    // 同样的三个文件仍可服务另一间公开推送的房间。
+    let mut other = join(&public, "public");
+    turn(&mut other, 1, [0, 0]);
+    let missing_clock = std::process::Command::new(env!("CARGO_BIN_EXE_gwu-wasm-room"))
+        .arg("stdio")
+        .arg(&dir.0)
+        .arg("r")
+        .output()
+        .unwrap();
+    assert!(!missing_clock.status.success());
+    assert!(String::from_utf8_lossy(&missing_clock.stderr).contains("毫秒数"));
+    Ok(())
+}
+
+#[test]
 fn a_vector_only_installation_can_add_a_command_without_touching_its_open_room()
 -> Result<(), String> {
     let dir = Directory::copy();

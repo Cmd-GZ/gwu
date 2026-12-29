@@ -45,7 +45,8 @@ impl<S, P> Slot<'_, S, P> {
 }
 
 pub(crate) struct Job<'a, S, P> {
-    pub stream: Stream,
+    pub stream: Option<Stream>,
+    pub path: String,
     pub task: Box<dyn Task<S, P> + 'a>,
 }
 
@@ -121,7 +122,12 @@ impl<'a, S, P> Room<'a, S, P> {
     }
 
     pub fn streams(&self) -> impl Iterator<Item = &Stream> {
-        self.jobs.iter().map(|job| &job.stream)
+        self.jobs.iter().filter_map(|job| job.stream.as_ref())
+    }
+
+    /// 内部任务也需要宿主驱动。不能从公开事件流的数量推断是否需要时钟。
+    pub fn has_tasks(&self) -> bool {
+        !self.jobs.is_empty()
     }
 
     pub fn preview(&self, action: &str, payload: P) -> Result<P, String> {
@@ -155,11 +161,11 @@ impl<'a, S, P> Room<'a, S, P> {
         for job in &self.jobs {
             step = step
                 .and_then(&self.state, |state, _| job.task.tick(state, tick))
-                .map_err(|e| format!("事件流「{}」在第 {tick} 步失败，{e}", job.stream.id))?;
-            if let Some(payload) = step.payload.take() {
+                .map_err(|e| format!("{}在第 {tick} 步失败，{e}", job.path))?;
+            if let (Some(stream), Some(payload)) = (&job.stream, step.payload.take()) {
                 events.push(Event {
                     tick,
-                    stream: job.stream.id.clone(),
+                    stream: stream.id.clone(),
                     payload,
                 });
             }

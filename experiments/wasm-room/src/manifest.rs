@@ -44,12 +44,18 @@ struct Action {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Task {
-    stream: String,
-    #[serde(deserialize_with = "json::object")]
-    source: Selection,
-    output: String,
+#[serde(untagged, deny_unknown_fields)]
+enum Task {
+    Published {
+        stream: String,
+        #[serde(deserialize_with = "json::object")]
+        source: Selection,
+        output: String,
+    },
+    Internal {
+        #[serde(deserialize_with = "json::object")]
+        source: Selection,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -216,8 +222,20 @@ fn resolve(
     }
     let mut core = Core::new(&spec.id, routes);
     for task in &mut spec.tasks {
-        let path = format!("Core「{}」事件流「{}」", spec.id, task.stream);
-        core = core.with_task(&task.stream, select(&mut task.source, &path)?, &task.output);
+        core = match task {
+            Task::Published {
+                stream,
+                source,
+                output,
+            } => {
+                let path = format!("Core「{}」事件流「{}」", spec.id, stream);
+                core.with_task(stream, select(source, &path)?, output)
+            }
+            Task::Internal { source } => {
+                let path = format!("Core「{}」内部定时任务", spec.id);
+                core.with_internal_task(select(source, &path)?)
+            }
+        };
     }
     Ok((core, needed))
 }

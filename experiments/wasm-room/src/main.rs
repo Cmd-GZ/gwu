@@ -21,7 +21,7 @@ fn serve(bundle: &Bundle, room: &OsStr, interval: Option<&OsStr>) -> Result<(), 
     let mut session = bundle.open(room.to_str().ok_or("房间名需要 UTF-8")?)?;
     let mut output = io::stdout().lock();
     let Some(interval) = interval else {
-        if session.room().streams().next().is_some() {
+        if session.room().has_tasks() {
             return Err("该房间有定时任务，请在房间名后提供正整数毫秒数".into());
         }
         return session

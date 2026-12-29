@@ -90,7 +90,7 @@ impl Route {
 
 #[derive(Clone, Debug)]
 struct Schedule {
-    stream: Stream,
+    stream: Option<Stream>,
     source: Source,
 }
 
@@ -113,10 +113,19 @@ impl Core {
     /// 每个任务每拍执行一次，声明顺序也是执行顺序。允许只有定时任务的房间。
     pub fn with_task(mut self, stream: &str, source: impl Into<Source>, output: &str) -> Self {
         self.tasks.push(Schedule {
-            stream: Stream {
+            stream: Some(Stream {
                 id: stream.into(),
                 output: output.into(),
-            },
+            }),
+            source: source.into(),
+        });
+        self
+    }
+
+    /// 参与同一拍的状态演化，不向客户端声明事件流，也不投递任务返回的载荷。
+    pub fn with_internal_task(mut self, source: impl Into<Source>) -> Self {
+        self.tasks.push(Schedule {
+            stream: None,
             source: source.into(),
         });
         self

@@ -9,7 +9,7 @@ type Factory<'a, M> = Box<dyn Fn() -> Result<Box<M>, String> + 'a>;
 
 enum Entry<'a, S, P> {
     Action(Interface, Factory<'a, dyn Module<S, P> + 'a>),
-    Task(String, Factory<'a, dyn Task<S, P> + 'a>),
+    Task(Option<String>, Factory<'a, dyn Task<S, P> + 'a>),
 }
 
 /// 跨房间复用构造器。实例及其资源只属于各自的房间。
@@ -52,18 +52,23 @@ impl<'a, S, P> Registry<'a, S, P> {
         )
     }
 
-    pub fn register_task<T: Task<S, P> + 'a>(
+    /// 格式声明允许 Core 将结果接到事件流。传 None 时只能作为内部任务使用。
+    pub fn register_task<'fmt, T: Task<S, P> + 'a>(
         &mut self,
         id: &str,
-        output: &str,
+        output: impl Into<Option<&'fmt str>>,
         create: impl Fn() -> Result<T, String> + 'a,
     ) -> Result<(), String> {
-        if output.trim().is_empty() {
+        let output = output.into();
+        if output.is_some_and(|format| format.trim().is_empty()) {
             return Err(format!("任务「{id}」缺少输出格式"));
         }
         self.insert(
             id,
-            Entry::Task(output.into(), Box::new(move || Ok(Box::new(create()?)))),
+            Entry::Task(
+                output.map(str::to_owned),
+                Box::new(move || Ok(Box::new(create()?))),
+            ),
         )
     }
 
@@ -138,22 +143,32 @@ impl<'a, S, P> Registry<'a, S, P> {
         let mut tasks = Vec::new();
         let mut streams = BTreeSet::new();
         for schedule in &core.tasks {
-            let stream = &schedule.stream;
-            let path = format!("Core「{}」事件流「{}」", core.id, stream.id);
-            if stream.id.trim().is_empty() || !streams.insert(&stream.id) {
-                return Err(format!("{path}，事件流标识为空或重复"));
-            }
+            let path = match &schedule.stream {
+                Some(stream) => {
+                    let path = format!("Core「{}」事件流「{}」", core.id, stream.id);
+                    if stream.id.trim().is_empty() || !streams.insert(&stream.id) {
+                        return Err(format!("{path}，事件流标识为空或重复"));
+                    }
+                    path
+                }
+                None => format!("Core「{}」内部定时任务", core.id),
+            };
             let (name, entry) = self.lookup(&schedule.source, defaults, &path)?;
             let Entry::Task(output, create) = entry else {
                 return Err(format!("{path} 不能调度动作模块「{name}」"));
             };
-            if *output != stream.output {
-                return Err(format!(
-                    "{path}「{name}」输出 {output}，要求 {}",
-                    stream.output
-                ));
+            if let Some(stream) = &schedule.stream {
+                let output = output
+                    .as_ref()
+                    .ok_or_else(|| format!("{path}「{name}」未声明公开输出"))?;
+                if *output != stream.output {
+                    return Err(format!(
+                        "{path}「{name}」输出 {output}，要求 {}",
+                        stream.output
+                    ));
+                }
             }
-            tasks.push((stream, create, format!("{path}「{name}」")));
+            tasks.push((&schedule.stream, create, format!("{path}「{name}」")));
         }
         let mut slots = Vec::new();
         for (route, stages, path) in actions {
@@ -172,6 +187,7 @@ impl<'a, S, P> Registry<'a, S, P> {
             jobs.push(Job {
                 stream: stream.clone(),
                 task: create().map_err(|e| format!("{path}，{e}"))?,
+                path,
             });
         }
         Ok(Room::new(

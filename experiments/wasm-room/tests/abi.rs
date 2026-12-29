@@ -163,6 +163,33 @@ fn scope_must_agree_with_the_room_and_the_guest() -> Result<(), String> {
 }
 
 #[test]
+fn an_internal_only_task_needs_no_public_format_and_cannot_be_published() -> Result<(), String> {
+    let dir = Fixture::new();
+    let info = r#"{"abi":"room-json/v1","kind":"task","state":"counter/v1"}"#;
+    dir.write("task.wasm", guest(info, TICK, r#"{"next":1}"#, "{}"));
+    let mut spec = dir.core();
+    let err = dir.join().err().expect("任务没有声明公开输出");
+    assert!(err.contains("未声明公开输出"), "{err}");
+    for bad in [
+        json!({"stream":"count"}),
+        json!({"output":"other/v1"}),
+        json!({"output":null,"stream":null}),
+        json!({"streams":"typo"}),
+    ] {
+        spec["tasks"][0] = bad;
+        spec["tasks"][0]["source"] = json!({"module":"task"});
+        dir.write("core.json", spec.to_string());
+        assert!(dir.join().is_err(), "流声明不完整时不应降为内部任务 {spec}");
+    }
+    spec["tasks"][0] = json!({"source":{"module":"task"}});
+    dir.write("core.json", spec.to_string());
+    let mut live = dir.join()?;
+    assert!(live.tick()?.is_empty());
+    assert_eq!(live.room().state(), &json!(1));
+    Ok(())
+}
+
+#[test]
 fn a_room_can_publish_clock_events_without_any_actions_or_state() -> Result<(), String> {
     let dir = Fixture::new();
     dir.write(
