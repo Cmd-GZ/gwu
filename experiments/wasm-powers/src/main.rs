@@ -1,5 +1,4 @@
 //! 独立加载两个 Wasm 文件。Framework 只看见这对模块约定的 Prefix 类型。
-mod runtime;
 #[cfg(test)]
 mod tests;
 
@@ -13,7 +12,7 @@ use std::{
 };
 
 use gwu_framework::{Core, Defaults, Grammar, Mode, Registry, Ruleset, Symbol};
-use runtime::{Cache, MAX_MODULE};
+use gwu_wasm_host::{Cache, MAX_MODULE};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Modules = Registry<(), Answer, ()>;

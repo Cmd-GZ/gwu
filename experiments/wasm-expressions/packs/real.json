@@ -1,0 +1,68 @@
+[
+  {
+    "id": "real.x", "arity": 0, "implementation": "coord_x", "description": "横坐标",
+    "symbols": [
+      {"text": "x", "usage": "x", "form": "atom"}
+    ]
+  },
+  {
+    "id": "real.e", "arity": 0, "implementation": "euler", "description": "自然常数",
+    "symbols": [
+      {"text": "e", "usage": "e", "form": "atom"}
+    ]
+  },
+  {
+    "id": "real.pi", "arity": 0, "implementation": "circle_pi", "description": "圆周率",
+    "symbols": [
+      {"text": "pi", "usage": "pi", "form": "atom"}
+    ]
+  },
+  {
+    "id": "real.neg", "arity": 1, "implementation": "negative", "description": "相反数",
+    "symbols": [
+      {"text": "-", "usage": "-a", "form": {"prefix": 60}}
+    ]
+  },
+  {
+    "id": "real.add", "arity": 2, "implementation": "sum", "description": "加法",
+    "symbols": [
+      {"text": "+", "usage": "a+b", "form": {"infix": {"precedence": 20, "associativity": "left"}}}
+    ]
+  },
+  {
+    "id": "real.sub", "arity": 2, "implementation": "difference", "description": "减法",
+    "symbols": [
+      {"text": "-", "usage": "a-b", "form": {"infix": {"precedence": 20, "associativity": "left"}}}
+    ]
+  },
+  {
+    "id": "real.mul", "arity": 2, "implementation": "product", "description": "乘法",
+    "symbols": [
+      {"text": "*", "usage": "a*b", "form": {"infix": {"precedence": 40, "associativity": "left"}}}
+    ]
+  },
+  {
+    "id": "real.div", "arity": 2, "implementation": "quotient", "description": "除法",
+    "symbols": [
+      {"text": "/", "usage": "a/b", "form": {"infix": {"precedence": 40, "associativity": "left"}}}
+    ]
+  },
+  {
+    "id": "real.sin", "arity": 1, "implementation": "sine", "description": "正弦",
+    "symbols": [
+      {"text": "sin", "usage": "sin(a)", "form": "call"}
+    ]
+  },
+  {
+    "id": "real.cos", "arity": 1, "implementation": "cosine", "description": "余弦",
+    "symbols": [
+      {"text": "cos", "usage": "cos(a)", "form": "call"}
+    ]
+  },
+  {
+    "id": "real.exp", "arity": 1, "implementation": "exponential", "description": "自然指数",
+    "symbols": [
+      {"text": "exp", "usage": "exp(a)", "form": "call"}
+    ]
+  }
+]

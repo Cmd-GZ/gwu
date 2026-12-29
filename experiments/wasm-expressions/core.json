@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "id": "expressions",
+  "defaults": {"parser": "math", "packs": ["real", "right"]},
+  "modules": [
+    {
+      "id": "math", "role": "parser", "abi": "buffer/v1",
+      "entry": "gwu_parse_postfix_v1", "format": "postfix/v1", "implicit": "*",
+      "source": {"file": "target/guests/parser.wasm"}
+    },
+    {
+      "id": "basic", "role": "evaluator", "abi": "buffer/v1",
+      "entry": "gwu_eval_postfix_v1", "format": "postfix/v1",
+      "source": {"file": "target/guests/real.wasm"}
+    },
+    {
+      "id": "extended", "role": "evaluator", "abi": "buffer/v1",
+      "entry": "gwu_eval_postfix_v1", "format": "postfix/v1",
+      "source": {"file": "target/guests/extended.wasm"}
+    }
+  ],
+  "packs": [
+    {"id": "real", "source": {"file": "packs/real.json"}},
+    {"id": "right", "source": {"file": "packs/right.json"}},
+    {"id": "left", "source": {"file": "packs/left.json"}},
+    {"id": "extra", "source": {"file": "packs/extra.json"}}
+  ],
+  "modes": [
+    {"id": "normal", "title": "实数", "evaluator": "basic"},
+    {"id": "left", "title": "左结合", "evaluator": "basic", "packs": ["real", "left"]},
+    {"id": "lab", "title": "扩展", "parser": "math", "evaluator": "extended", "packs": ["real", "right", "extra"]}
+  ]
+}

@@ -4,12 +4,6 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# 运行时选型仍在验证，普通房间与图形客户端不依赖这个实验。
-[workspace]
-
 [dependencies]
-gwu-framework = { path = "../../crates/framework" }
-wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "simd", "auto-dispatch"] }
-
-[dev-dependencies]
-wat = "1"
+gwu-framework.workspace = true
+gwu-wasm-host.workspace = true

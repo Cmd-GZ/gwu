@@ -6,12 +6,12 @@ use wasmi::{
 };
 
 #[cfg(test)]
-#[path = "runtime_tests.rs"]
 mod tests;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub const MAX_MODULE: usize = 8 * 1024 * 1024;
 const CAPACITY: usize = 2048;
+const MAX_BUFFER: usize = 64 * 1024;
 const WASI: &str = "wasi_snapshot_preview1";
 
 pub struct Cache {
@@ -27,7 +27,13 @@ struct Code {
 #[derive(Clone)]
 pub struct Guest {
     code: Rc<Code>,
-    entry: &'static str,
+    entry: Rc<str>,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Cache {
@@ -48,7 +54,11 @@ impl Cache {
         self.entries.len()
     }
 
-    pub fn bind(&mut self, bytes: &[u8], entry: &'static str) -> Result<Guest> {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn bind(&mut self, bytes: &[u8], entry: &str) -> Result<Guest> {
         if bytes.len() > MAX_MODULE {
             return Err("单个模块超过 8 MiB".into());
         }
@@ -61,13 +71,16 @@ impl Cache {
             let linker = restricted_linker(&module)?;
             Rc::new(Code { module, linker })
         };
-        // 命中代码缓存也要检查本次所需的角色、格式版本和签名。
+        // 即使复用代码，也要逐次检查入口和签名。角色与格式由调用方校验。
         let export = code.module.get_export(entry);
         let func = export.as_ref().and_then(|item| item.func());
         if !func.is_some_and(|f| f.params() == [I32; 4] && f.results() == [I32]) {
             return Err(format!("模块缺少兼容的入口 {entry}").into());
         }
-        let guest = Guest { code, entry };
+        let guest = Guest {
+            code,
+            entry: entry.into(),
+        };
         if cached.is_none() {
             // 在开房前验证导入项、内存限制、初始化和分配接口。
             guest.instantiate()?;
@@ -105,22 +118,30 @@ impl Guest {
     }
 
     pub fn call(&self, input: &str, option: i32) -> Result<String> {
-        if input.len() > CAPACITY {
+        self.call_with_capacity(input, option, CAPACITY)
+    }
+
+    /// 输入和回复共用一个缓冲区。协议适配器指定容量，范围为 1 到 65,536 字节。
+    pub fn call_with_capacity(&self, input: &str, option: i32, capacity: usize) -> Result<String> {
+        if !(1..=MAX_BUFFER).contains(&capacity) {
+            return Err(format!("模块缓冲区容量须在 1 到 {MAX_BUFFER} 字节之间").into());
+        }
+        if input.len() > capacity {
             return Err("输入超过模块缓冲区".into());
         }
         let (mut store, instance) = self.instantiate()?;
         let memory = instance.get_memory(&store, "memory").ok_or("缺少 memory")?;
         let alloc = instance.get_typed_func::<i32, i32>(&store, "malloc")?;
-        let run = instance.get_typed_func::<(i32, i32, i32, i32), i32>(&store, self.entry)?;
-        let ptr = alloc.call(&mut store, CAPACITY as i32)?;
-        if ptr <= 0 || (ptr as usize) > memory.data_size(&store).saturating_sub(CAPACITY) {
+        let run = instance.get_typed_func::<(i32, i32, i32, i32), i32>(&store, &self.entry)?;
+        let ptr = alloc.call(&mut store, capacity as i32)?;
+        if ptr <= 0 || (ptr as usize) > memory.data_size(&store).saturating_sub(capacity) {
             return Err("模块缓冲区地址无效".into());
         }
         memory.write(&mut store, ptr as usize, input.as_bytes())?;
-        let args = (ptr, input.len() as i32, CAPACITY as i32, option);
+        let args = (ptr, input.len() as i32, capacity as i32, option);
         let len = run.call(&mut store, args)?;
         let size = len.unsigned_abs() as usize;
-        if !(1..=CAPACITY).contains(&size) {
+        if !(1..=capacity).contains(&size) {
             return Err("模块返回的长度无效".into());
         }
         let mut reply = vec![0; size];
@@ -133,7 +154,7 @@ impl Guest {
     }
 }
 
-// 两个纯计算样本只需要空环境和固定时钟。标准库可能链接其他符号，
+// 纯计算样本只需要空环境和固定时钟。标准库可能链接其他符号，
 // 但一旦实际调用便中止。这里没有接入宿主的文件、网络或标准输入输出。
 fn restricted_linker(module: &Module) -> Result<Linker<StoreLimits>> {
     let mut linker = Linker::new(module.engine());

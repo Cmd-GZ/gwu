@@ -1,0 +1,48 @@
+[
+  {
+    "id": "lab.y", "arity": 0, "implementation": "coord_y", "description": "纵坐标",
+    "symbols": [
+      {"text": "y", "usage": "y", "form": "atom"}
+    ]
+  },
+  {
+    "id": "lab.abs", "arity": 1, "implementation": "absolute", "description": "绝对值",
+    "symbols": [
+      {"text": "abs", "usage": "abs(a)", "form": "call"},
+      {"text": "abs", "usage": "abs a", "form": {"prefix": 90}},
+      {"text": "|", "usage": "|a|", "form": {"circumfix": "|"}}
+    ]
+  },
+  {
+    "id": "lab.floor", "arity": 1, "implementation": "round_down", "description": "向下取整",
+    "symbols": [
+      {"text": "⌊", "usage": "⌊a⌋", "form": {"circumfix": "⌋"}}
+    ]
+  },
+  {
+    "id": "lab.lt", "arity": 2, "implementation": "less_than", "description": "严格小于",
+    "symbols": [
+      {"text": "<", "usage": "a<b", "form": {"infix": {"precedence": 10, "associativity": "none"}}}
+    ]
+  },
+  {
+    "id": "lab.blend", "arity": 3, "implementation": "mix", "description": "线性插值",
+    "symbols": [
+      {"text": "blend", "usage": "blend(a,b,t)", "form": "call"},
+      {"text": "lerp", "usage": "lerp(a,b,t)", "form": "call"}
+    ]
+  },
+  {
+    "id": "lab.mean", "arity": 2, "implementation": "mean", "description": "算术平均值",
+    "symbols": [
+      {"text": "⊕", "usage": "a⊕b", "form": {"infix": {"precedence": 30, "associativity": "left"}}},
+      {"text": "avg", "usage": "avg(a,b)", "form": "call"}
+    ]
+  },
+  {
+    "id": "lab.square", "arity": 1, "implementation": "square", "description": "平方",
+    "symbols": [
+      {"text": "²", "usage": "a²", "form": {"postfix": 100}}
+    ]
+  }
+]

@@ -46,6 +46,8 @@
 
 在第 2 至 4 步持续分别记录首次装配、再次开房、规则切换、单模块替换与单次提交的成本。先复用单个模块，再依据测量决定是否需要磁盘缓存、整套组合预编译或实例池。
 
+[实数词表实验](../experiments/wasm-expressions/README.md)已跑通第 2、3 步的本地样例，并开始第 4 步。[原生对照](../experiments/wasm-expressions/tests/native_parity.rs)已覆盖练习场的部分有效输入、无效起点和报错位置。默认实现仍保留，切换前还需核对完整输入范围、公式排版所需的源区间和整条弹道。
+
 ## 原型之后的验证议题
 
 - **模块复用与组合**：结合真实的中间表示差异验证 [转接模块提案](decisions/0004-adapters.md)；结合房间独有的计分逻辑验证 [纯声明式 Core 提案](decisions/0005-declarative-core.md)。

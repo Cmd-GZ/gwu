@@ -1,0 +1,10 @@
+[
+  {
+    "id": "real.pow", "arity": 2, "implementation": "power", "description": "乘方",
+    "symbols": [
+      {"text": "^", "usage": "a^b", "form": {"infix": {"precedence": 80, "associativity": "right"}}},
+      {"text": "**", "usage": "a**b", "form": {"infix": {"precedence": 80, "associativity": "right"}}},
+      {"text": "pow", "usage": "pow(a,b)", "form": "call"}
+    ]
+  }
+]

@@ -28,4 +28,4 @@
 
 [ADR 0006](../decisions/0006-wasm-modules.md) 确定独立交付的可执行模块采用 Wasm。跨语言接口不能依赖 Rust 的 `TypeId`、对象内存布局、函数指针或闭包。调用方需在启用组合前校验入口角色、调用约定和相邻模块约定的数据格式及版本。复用已编译代码时也要检查本次绑定。
 
-具体 ABI 与编码尚未定稿。[乘方实验](../../experiments/wasm-powers/README.md)的导出名和缓冲区约定只适用于该样例。当相邻模块的中间表示不一致时，[ADR 0004](../decisions/0004-adapters.md) 给出了显式转接模块这一候选方案。
+具体 ABI 与编码尚未定稿。[乘方实验](../../experiments/wasm-powers/README.md)与[词表实验](../../experiments/wasm-expressions/README.md)共用同一套缓冲区调用方式，各自约定表达式格式。后者的宿主会复核后缀指令中的函数 ID、元数、操作数数量及最终栈深，再将本局允许的实现交给求值模块。当相邻模块的中间表示不一致时，[ADR 0004](../decisions/0004-adapters.md) 给出了显式转接模块这一候选方案。
