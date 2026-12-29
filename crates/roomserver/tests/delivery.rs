@@ -74,31 +74,52 @@ impl Module<u64, Packet> for Sender {
     }
 }
 
+// 对照版本由入口自己组织投递，无须为内部依赖注册独立组件或开放动作。
+struct WithDelivery<M>(M);
+
+impl<M: Module<u64, Packet>> Module<u64, Packet> for WithDelivery<M> {
+    fn apply(&self, state: &u64, input: Packet) -> Result<Change<u64, Packet>, String> {
+        self.0
+            .apply(state, input)?
+            .and_then(state, |candidate, intent| Sender.apply(candidate, intent))
+    }
+}
+
 struct Host {
     room: Room<'static, u64, Packet>,
     links: Vec<(Peer, Vec<Value>)>,
 }
 
 impl Host {
-    fn new() -> Self {
+    fn new(separate_sender: bool) -> Self {
         let mut registry = Registry::default();
         let interface = |a, b| Interface::new(a, b).with_preview();
-        registry
-            .register("notice", interface("text", "intent"), || Ok(Notice))
-            .unwrap();
-        registry
-            .register("marker", interface("xy", "intent"), || Ok(Mark))
-            .unwrap();
-        registry
-            .register("sender", interface("intent", "plan"), || Ok(Sender))
-            .unwrap();
-        let core = Core::new(
-            "lab",
-            vec![
-                Route::new("announce", "notice", interface("text", "plan")).then("sender"),
-                Route::new("mark", "marker", interface("xy", "plan")).then("sender"),
-            ],
-        );
+        let mut routes = vec![
+            Route::new("announce", "notice", interface("text", "plan")),
+            Route::new("mark", "marker", interface("xy", "plan")),
+        ];
+        if separate_sender {
+            registry
+                .register("notice", interface("text", "intent"), || Ok(Notice))
+                .unwrap();
+            registry
+                .register("marker", interface("xy", "intent"), || Ok(Mark))
+                .unwrap();
+            registry
+                .register("sender", interface("intent", "plan"), || Ok(Sender))
+                .unwrap();
+            routes = routes.into_iter().map(|r| r.then("sender")).collect();
+        } else {
+            registry
+                .register("notice", interface("text", "plan"), || {
+                    Ok(WithDelivery(Notice))
+                })
+                .unwrap();
+            registry
+                .register("marker", interface("xy", "plan"), || Ok(WithDelivery(Mark)))
+                .unwrap();
+        }
+        let core = Core::new("lab", routes);
         let room = registry.open(&core, &Ruleset::all(&core), 0).unwrap();
         Self {
             room,
@@ -172,11 +193,28 @@ fn submit(
 
 #[test]
 fn different_actions_share_transport_and_publish_only_after_commit() {
-    let mut host = Host::new();
+    for separate_sender in [false, true] {
+        check_delivery(Host::new(separate_sender));
+    }
+}
+
+fn check_delivery(mut host: Host) {
     let a = host.connect(1);
     let _b = host.connect(1);
     let c = host.connect(2);
-    assert_eq!(host.room.offers().len(), 2);
+    let offers: Vec<_> = host
+        .room
+        .offers()
+        .into_iter()
+        .map(|o| (o.id, o.interface.input))
+        .collect();
+    assert_eq!(
+        offers,
+        [
+            ("announce".into(), "text".into()),
+            ("mark".into(), "xy".into())
+        ]
+    );
     assert_eq!(
         submit(&mut host, &c, "announce", json!("!sin(x)")),
         Ok(Some(1))
@@ -202,10 +240,10 @@ fn different_actions_share_transport_and_publish_only_after_commit() {
 
 #[test]
 fn identities_and_destinations_cannot_be_supplied_or_reused_by_clients() {
-    let mut host = Host::new();
+    let mut host = Host::new(true);
     let a = host.connect(1);
     let b = host.connect(1);
-    let mut other = Host::new();
+    let mut other = Host::new(false);
     let foreign = other.connect(1);
     for bytes in [
         r#"{"type":"submit","action":"mark","payload":[3,4],"actor":"b"}"#,

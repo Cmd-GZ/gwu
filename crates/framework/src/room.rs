@@ -35,17 +35,12 @@ pub(crate) struct Slot<'a, S, P> {
 }
 
 impl<S, P> Slot<'_, S, P> {
-    /// 后续模块使用同一次调用的候选状态，任意一步失败会丢弃前面各步的变化。
-    fn run(&self, state: &S, mut payload: P) -> Result<Change<S, P>, String> {
-        let mut next = None;
+    fn run(&self, state: &S, payload: P) -> Result<Change<S, P>, String> {
+        let mut change = Change::reply(payload);
         for module in &self.modules {
-            let change = module.apply(next.as_ref().unwrap_or(state), payload)?;
-            if change.next.is_some() {
-                next = change.next;
-            }
-            payload = change.payload;
+            change = change.and_then(state, |s, input| module.apply(s, input))?;
         }
-        Ok(Change { next, payload })
+        Ok(change)
     }
 }
 
@@ -155,18 +150,13 @@ impl<'a, S, P> Room<'a, S, P> {
     /// 本步前面产生的状态。整步失败时，状态、时钟与对外事件都不变。
     pub fn tick(&mut self) -> Result<Vec<Event<P>>, String> {
         let tick = self.clock.checked_add(1).ok_or("房间时钟已耗尽")?;
-        let mut next = None;
+        let mut step = Change::reply(None);
         let mut events = Vec::new();
         for job in &self.jobs {
-            let state = next.as_ref().unwrap_or(&self.state);
-            let change = job
-                .task
-                .tick(state, tick)
+            step = step
+                .and_then(&self.state, |state, _| job.task.tick(state, tick))
                 .map_err(|e| format!("事件流「{}」在第 {tick} 步失败，{e}", job.stream.id))?;
-            if change.next.is_some() {
-                next = change.next;
-            }
-            if let Some(payload) = change.payload {
+            if let Some(payload) = step.payload.take() {
                 events.push(Event {
                     tick,
                     stream: job.stream.id.clone(),
@@ -174,7 +164,7 @@ impl<'a, S, P> Room<'a, S, P> {
                 });
             }
         }
-        if let Some(state) = next {
+        if let Some(state) = step.next {
             self.state = state;
         }
         self.clock = tick;

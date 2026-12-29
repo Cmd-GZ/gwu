@@ -116,6 +116,39 @@ fn missing_or_incompatible_links_are_rejected_even_when_a_default_exists() {
 }
 
 #[test]
+fn a_parent_can_consume_a_private_typed_result_and_decide_whether_to_continue() {
+    struct Parent(Select);
+    impl Module<Vec<u8>, String> for Parent {
+        fn apply(&self, state: &Vec<u8>, input: String) -> Result<Change<Vec<u8>, String>, String> {
+            let button = input.parse().map_err(|_| "需要按钮编号")?;
+            // 内部能力使用 u8。只有父组件解释对外消息和决定后续步骤。
+            self.0
+                .apply(state, button)?
+                .and_then(state, |pending, channel| match channel {
+                    0 => Err("通道关闭".into()),
+                    1 => Ok(Change::replace(Vec::new(), "已清空".into())),
+                    _ => Ok(Change::reply(format!("{channel}@{}", pending.len()))),
+                })
+        }
+    }
+    let mut registry = Registry::default();
+    let text = Interface::new("text", "text").with_preview();
+    registry
+        .register("parent", text.clone(), || Ok(Parent(Select(1))))
+        .unwrap();
+    let core = Core::new("console", vec![Route::new("press", "parent", text)]);
+    let mut room = registry.open(&core, &Ruleset::all(&core), vec![5]).unwrap();
+    assert_eq!(room.preview("press", "3".into()), Ok("2@2".into()));
+    assert!(room.submit("press", "1".into()).is_err());
+    assert_eq!(room.state(), &[5]);
+    let answer = room.submit("press", "3".into()).unwrap();
+    assert_eq!((answer.id, answer.result), (1, "2@2".into()));
+    assert_eq!(room.state(), &[5, 2]);
+    assert_eq!(room.submit("press", "0".into()).unwrap().result, "已清空");
+    assert!(room.state().is_empty());
+}
+
+#[test]
 fn preview_and_second_stage_rejection_discard_first_stage_changes() {
     let created = Cell::new(0);
     let core = bind("identity");

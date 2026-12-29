@@ -163,6 +163,18 @@ impl<S, P> Change<S, P> {
             payload,
         }
     }
+
+    /// 在同一次操作中继续处理。传入本次调用的起始状态，后续逻辑会看到最新候选值。
+    /// 后续只回复时沿用前一步的变化，给出新状态时以新值为准，失败时丢弃全部变化。
+    pub fn and_then<Q>(
+        self,
+        initial: &S,
+        run: impl FnOnce(&S, P) -> Result<Change<S, Q>, String>,
+    ) -> Result<Change<S, Q>, String> {
+        let mut result = run(self.next.as_ref().unwrap_or(initial), self.payload)?;
+        result.next = result.next.or(self.next);
+        Ok(result)
+    }
 }
 
 /// 每个绑定拥有独立实例。可变状态通过 S 和 Change 传递。内部可变性或外部
