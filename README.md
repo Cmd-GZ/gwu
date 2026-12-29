@@ -15,7 +15,7 @@ cargo test --locked -p gwu-roomserver --test vectors
 
 [向量测试](crates/roomserver/tests/vectors.rs)给房间发送一次 `[2,3]`，随后保持连接，不再输入。宿主定期推进，依次发出 `[-3,2]`、`[-2,-3]`、`[3,-2]`。关闭全部玩家动作后，定时任务仍然运行。旋转、向量格式及可选的 `/swap` 命令由测试装配或下方的独立 Wasm 模块提供。
 
-[多字段测试](crates/roomserver/tests/structured_input.rs)则从房间声明中读取坐标轴与位移两个字段，组装成一次操作。预览和正式提交共用同一个处理器。
+[多字段测试](crates/roomserver/tests/structured_input.rs)从房间声明中读取坐标轴与位移两个字段，组装成一次操作。[收发测试](crates/roomserver/tests/delivery.rs)让公告文本和地图坐标分别通过同一入口发包，使用模拟连接检验队内投递和私有确认。
 
 要复核代码能否独立构建，运行 `python3 tools/check-isolation.py`。[脚本](tools/check-isolation.py)会把根清单、锁文件和三个公共包拷到临时目录，列出含测试在内的依赖树并重跑测试。依赖已缓存时可设 `CARGO_NET_OFFLINE=true`。
 
