@@ -117,20 +117,20 @@ func _updated(event: Dictionary) -> void:
 
 
 func _answered(request: Dictionary, reply: Dictionary) -> void:
-	results.append([request.payload, reply.type, reply.get("id")])
+	results.append([request.action, request.payload, reply.type, reply.get("id")])
 	if reply.type == "rejected":
 		return
 	var expected: Array
-	match typeof(request.payload):
-		TYPE_ARRAY:
+	match request.action:
+		"set":
 			expected = [2.0, 3.0]
-		TYPE_DICTIONARY:
+		"convert", "place":
 			expected = [0.0, -7.0]
-		TYPE_STRING:
+		"run":
 			expected = [position[1], position[0]]
 	if reply.payload != expected:
 		_fail("操作结果不符 " + str(reply))
-	if reply.type == "accepted":
+	if reply.type == "accepted" and request.action != "convert":
 		position = expected
 
 
@@ -147,26 +147,30 @@ func _run() -> void:
 	pipe.io = child.stdio
 	root.add_child(link)
 	var formats := {}
-	var fields := {}
+	var forms := {}
 	link.room_received.connect(func(room, actions, streams):
 		if room == "lab" and streams == [{"id": "position", "output": "vec2i/v1"}]:
 			for action in actions:
-				formats[action.input] = action.id
+				formats[action.id] = action.input
 				if action.input == "point/v1":
+					forms[action.id] = {}
 					for field in action.meta.fields:
 						if field.type == "integer":
-							fields[field.id] = int(field.default)
+							forms[action.id][field.id] = int(field.default)
 	)
 	link.answered.connect(_answered)
 	link.updated.connect(_updated)
 	link.failed.connect(_fail)
 	link.start(pipe)
 	await link.room_received
-	if not formats.has_all(["vec2i/v1", "command/v1", "point/v1"]) or fields != {"x": 0, "y": 0}:
+	if formats != {"set":"vec2i/v1", "run":"command/v1", "convert":"point/v1", "place":"point/v1"}:
 		_fail("房间缺少输入格式或事件流")
 		return
+	if forms != {"convert":{"x":0, "y":0}, "place":{"x":0, "y":0}}:
+		_fail("相同格式的动作需要各自的参数")
+		return
 	var point := [2, 3]
-	link.send_action(formats["vec2i/v1"], point)
+	link.send_action("set", point)
 	point[0] = 99
 	await link.answered
 	await link.updated
@@ -174,13 +178,18 @@ func _run() -> void:
 	link.set_process(false)
 	while pipe.bytes.find(10) < 0 and pipe.io.get_length() == 0:
 		await process_frame
-	link.send_action(formats["command/v1"], "/swap", true)
-	link.send_action(formats["command/v1"], "unknown")
-	link.send_action(formats["command/v1"], "/swap")
-	fields.y = -7
-	link.send_action(formats["point/v1"], fields)
-	fields.y = 80
-	link.send_action(formats["command/v1"], "/swap")
+	link.send_action("run", "/swap", true)
+	link.send_action("run", "unknown")
+	link.send_action("run", "/swap")
+	forms.convert.y = -7
+	link.send_action("convert", forms.convert)
+	forms.convert.x = 80
+	# 相同参数先只转换，再写入。两次交换读取的状态由实际动作决定。
+	link.send_action("run", "/swap", true)
+	forms.place.y = -7
+	link.send_action("place", forms.place)
+	forms.place.y = 80
+	link.send_action("run", "/swap")
 	while not link.pending.is_empty():
 		await process_frame
 	link.close()
@@ -189,12 +198,14 @@ func _run() -> void:
 		return
 	# 保留发送端的整数快照。Godot 将 JSON 数字读成浮点数。
 	if results != [
-			[[2, 3], "accepted", 1.0],
-			["/swap", "preview", null],
-			["unknown", "rejected", null],
-			["/swap", "accepted", 2.0],
-			[{"x": 0, "y": -7}, "accepted", 3.0],
-			["/swap", "accepted", 4.0],
+			["set", [2, 3], "accepted", 1.0],
+			["run", "/swap", "preview", null],
+			["run", "unknown", "rejected", null],
+			["run", "/swap", "accepted", 2.0],
+			["convert", {"x": 0, "y": -7}, "accepted", 3.0],
+			["run", "/swap", "preview", null],
+			["place", {"x": 0, "y": -7}, "accepted", 4.0],
+			["run", "/swap", "accepted", 5.0],
 	]:
 		_fail("动作与回复不符 " + str(results))
 		return

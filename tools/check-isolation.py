@@ -95,10 +95,12 @@ def with_godot(tree, env):
     if not godot:
         raise SystemExit("找不到 Godot，请设置 GODOT")
     room = tree / "experiments/wasm-room"
-    # 只在临时副本增加一种输入。保留房间的定时任务，与请求回复共用标准输出。
+    # 两个动作接收完全相同的参数，仅第二个写入状态。房间原有定时任务继续运行。
     core = room / "core.json"
     config = json.loads(core.read_text(encoding="utf-8"))
-    config["actions"].append(json.loads((room / "tests/point.json").read_text(encoding="utf-8")))
+    place = json.loads((room / "tests/point.json").read_text(encoding="utf-8"))
+    convert = {**place, "id": "convert", "steps": place["steps"][:1]}
+    config["actions"].extend([convert, place])
     core.write_text(json.dumps(config), encoding="utf-8")
     project = tree / "link"
     project.mkdir()
