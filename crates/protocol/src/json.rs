@@ -30,7 +30,57 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Record<T> {
 
 /// 读取一个顶层为对象的 JSON 文档，保留对重复字段的检查。
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
-    serde_json::from_slice::<Record<T>>(bytes).map(|r| r.0)
+    let record = serde_json::from_slice::<Record<T>>(bytes)?;
+    check_numbers(bytes)?;
+    Ok(record.0)
+}
+
+// 先由 serde_json 验证完整文法，再从原文检查两种 Value 中已经无法识别的损失：
+// 超出 64 位整数范围后回退到浮点，以及非零小数下溢到零。跳过字符串和转义，
+// 表达式、标识等文本中的数字由对应模块解释。
+fn check_numbers(bytes: &[u8]) -> serde_json::Result<()> {
+    let mut quoted = false;
+    let mut offset = 0;
+    while let Some(&byte) = bytes.get(offset) {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'\\' if quoted => offset += 1,
+            b'-' | b'0'..=b'9' if !quoted => {
+                let start = offset;
+                while matches!(
+                    bytes.get(offset),
+                    Some(b'0'..=b'9' | b'.' | b'-' | b'+' | b'e' | b'E')
+                ) {
+                    offset += 1;
+                }
+                let token = &bytes[start..offset];
+                let mantissa = token.split(|&c| matches!(c, b'e' | b'E')).next().unwrap();
+                let integer = mantissa.len() == token.len() && !mantissa.contains(&b'.');
+                if integer && token.len() >= 19 {
+                    let n = serde_json::from_slice::<serde_json::Number>(token)?;
+                    if !n.is_i64() && !n.is_u64() {
+                        return Err(serde::de::Error::custom(format!(
+                            "第 {} 字节的整数超出 i64/u64 范围",
+                            start + 1
+                        )));
+                    }
+                } else if !integer
+                    && (token.len() >= 324 || mantissa.len() != token.len())
+                    && mantissa.iter().any(|c| matches!(c, b'1'..=b'9'))
+                    && serde_json::from_slice::<f64>(token)? == 0.0
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "第 {} 字节的非零数下溢为零",
+                        start + 1
+                    )));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        offset += 1;
+    }
+    Ok(())
 }
 
 /// 用于 `serde(deserialize_with)`，要求这个字段为具名对象。

@@ -215,6 +215,44 @@ mod tests {
     }
 
     #[test]
+    fn number_boundaries_do_not_turn_distinct_inputs_into_the_same_value() {
+        let read = |n: &str| {
+            let msg = format!(r#"{{"type":"submit","action":"a","payload":{{"arg":[{n}]}}}}"#);
+            decode::<Request>(msg.as_bytes())
+        };
+        for invalid in [
+            "18446744073709551616",
+            "18446744073709551617",
+            "-9223372036854775809",
+            "1e-500",
+            "-9.1E-999",
+            "1e500",
+        ] {
+            assert!(read(invalid).is_err(), "{invalid}");
+        }
+        assert!(read(&format!("0.{}1", "0".repeat(325))).is_err());
+        for valid in [
+            "18446744073709551615",
+            "-9223372036854775808",
+            "0.0e-500",
+            "-5e-324",
+            "2.2250738585072014e-308",
+            "1.7976931348623157e308",
+            r#""1e-500 \"18446744073709551616\" \\""#,
+            r#"{"1e-500":"18446744073709551617"}"#,
+        ] {
+            let original = read(valid).unwrap();
+            let message = serde_json::to_vec(&original).unwrap();
+            assert_eq!(decode::<Request>(&message).unwrap(), original);
+        }
+        let special = r#"{"$serde_json::private::Number":"3"}"#;
+        let Request::Submit { payload, .. } = read(special).unwrap() else {
+            unreachable!()
+        };
+        assert!(payload["arg"][0].is_object());
+    }
+
+    #[test]
     fn joined_requires_named_offers_and_streams_but_allows_array_metadata() {
         let mut msg = json!({
             "type":"joined", "room":"lab",

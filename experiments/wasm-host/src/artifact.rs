@@ -40,7 +40,7 @@ struct Content {
 pub struct Files {
     root: PathBuf,
     locked: bool,
-    paths: BTreeMap<PathBuf, PathBuf>,
+    paths: BTreeMap<String, PathBuf>,
     contents: BTreeMap<PathBuf, Content>,
 }
 
@@ -67,8 +67,9 @@ impl Files {
         {
             return Err(format!("需要相对文件路径 {name}"));
         }
-        // 同一个相对路径固定到首次解析的位置。不同名称指向同一位置时也复用字节。
-        let path = match self.paths.entry(relative.to_owned()) {
+        // 首次解析按原始拼写区分。Path 的相等比较会忽略尾随分隔符，
+        // 不能让先读过的普通文件掩盖后续无效的目录访问。内容再按规范路径复用。
+        let path = match self.paths.entry(name.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let path = self
@@ -170,6 +171,20 @@ mod tests {
                 "Cargo.toml 的 SHA-256 与声明不符"
             );
             assert_eq!(file.sha256.as_ref(), Some(&digest));
+        }
+    }
+
+    #[test]
+    fn resolving_a_file_never_makes_it_a_directory() {
+        for first in [false, true] {
+            let mut files = Files::new(Path::new("."), false).unwrap();
+            if first {
+                files.load(&mut source("Cargo.toml"), 8192).unwrap();
+            }
+            for bad in ["Cargo.toml/", "Cargo.toml/."] {
+                assert!(files.load(&mut source(bad), 8192).is_err(), "{bad}");
+            }
+            files.load(&mut source("Cargo.toml"), 8192).unwrap();
         }
     }
 
