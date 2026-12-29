@@ -54,7 +54,12 @@ pub(crate) fn load(json: &str) -> Result<Vec<Function<Unary>>, String> {
             .map(|name| Symbol::new(name, &format!("{name}(z)"), &description))
             .collect();
         let apply: Unary = Rc::new(body);
-        functions.push(Function { id, symbols, apply });
+        functions.push(Function {
+            id,
+            arity: 1,
+            symbols,
+            apply,
+        });
     }
     Ok(functions)
 }

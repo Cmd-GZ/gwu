@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::rc::Rc;
 
-use crate::registry::Binding;
-use crate::vocabulary::Effective;
+use crate::registry::{Active, Binding};
 use crate::{Ruleset, Symbol};
 
 /// 只公布本局可用的模式和记法，客户端不需要知道模块名。
@@ -43,7 +43,7 @@ impl std::error::Error for SubmitError {}
 /// 一个本地房间，只有一个允许提交的本地玩家。
 pub struct Room<'a, C, O, F> {
     bindings: BTreeMap<String, Binding<'a, C, O, F>>,
-    active: BTreeMap<String, Effective<F>>,
+    active: BTreeMap<String, Rc<Active<F>>>,
     context: C,
     last_id: u64,
 }
@@ -77,8 +77,7 @@ impl<'a, C, O, F: Clone> Room<'a, C, O, F> {
                 .get(id)
                 .ok_or_else(|| format!("Core 未声明模式「{id}」"))?;
             let effective = binding
-                .vocabulary
-                .filter(rule)
+                .prepare(rule)
                 .map_err(|err| format!("模式「{id}」，{err}"))?;
             if next.insert(id.clone(), effective).is_some() {
                 return Err(format!("本局重复指定模式「{id}」"));
@@ -92,7 +91,7 @@ impl<'a, C, O, F: Clone> Room<'a, C, O, F> {
         self.active.iter().map(|(id, effective)| OfferedMode {
             id,
             title: &self.bindings[id].title,
-            symbols: &effective.symbols,
+            symbols: &effective.table.symbols,
         })
     }
 
@@ -103,8 +102,9 @@ impl<'a, C, O, F: Clone> Room<'a, C, O, F> {
             .get(mode)
             .ok_or_else(|| SubmitError::Unavailable(mode.into()))?;
         let binding = &self.bindings[mode];
-        let parsed = (binding.parse)(text, &active.functions).map_err(SubmitError::Parse)?;
-        (binding.evaluate)(&self.context, parsed).map_err(SubmitError::Evaluation)
+        let parsed = (active.parse)(text, &active.table.functions).map_err(SubmitError::Parse)?;
+        (binding.evaluate)(&self.context, parsed, &active.table.by_id)
+            .map_err(SubmitError::Evaluation)
     }
 
     pub fn submit(&mut self, mode: &str, text: &str) -> Result<Receipt<O>, SubmitError> {

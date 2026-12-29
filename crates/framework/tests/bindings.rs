@@ -15,6 +15,7 @@ fn grammar() -> Grammar {
 fn function(id: &str, name: &str) -> Function<()> {
     Function {
         id: id.into(),
+        arity: 1,
         symbols: vec![Symbol::new(name, &format!("{name}(z)"), id)],
         apply: (),
     }

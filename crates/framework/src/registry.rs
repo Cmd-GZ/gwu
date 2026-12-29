@@ -1,29 +1,48 @@
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, btree_map::Entry};
+use std::rc::Rc;
 
-use crate::vocabulary::Vocabulary;
-use crate::{Core, Defaults, Function, Grammar, Mode, Room, Ruleset};
+use crate::vocabulary::{Effective, Vocabulary};
+use crate::{
+    Core, Defaults, Function, Grammar, Implementation, Mode, ModeRules, Room, Ruleset, Spelling,
+};
 
 // 中间表示只在模块交接时擦除类型，整条轨迹的求值仍由具体模块完成。
-type Parse<F> = dyn Fn(&str, &BTreeMap<String, F>) -> Result<Box<dyn Any>, String>;
-type Evaluate<C, O> = dyn Fn(&C, Box<dyn Any>) -> Result<O, String>;
+pub(crate) type Parse<F> = dyn Fn(&str, &BTreeMap<String, F>) -> Result<Box<dyn Any>, String>;
+type Prepare<F> = dyn Fn(&[Spelling]) -> Result<Rc<Parse<F>>, String>;
+type Evaluate<C, O, F> =
+    dyn Fn(&C, Box<dyn Any>, &BTreeMap<String, Implementation<F>>) -> Result<O, String>;
+
+enum Input<F> {
+    Names(Rc<Parse<F>>),
+    Declared(Box<Prepare<F>>),
+}
+
+impl<F> Input<F> {
+    fn prepare(&self, spellings: &[Spelling]) -> Result<Rc<Parse<F>>, String> {
+        match self {
+            Self::Names(parse) => Ok(Rc::clone(parse)),
+            Self::Declared(prepare) => prepare(spellings),
+        }
+    }
+}
 
 struct Parser<F> {
     output: TypeId,
     grammar: Grammar,
-    parse: Box<Parse<F>>,
+    input: Input<F>,
 }
 
-struct Evaluator<C, O> {
+struct Evaluator<C, O, F> {
     input: TypeId,
-    evaluate: Box<Evaluate<C, O>>,
+    evaluate: Box<Evaluate<C, O, F>>,
 }
 
 /// C 是房间提供的求值上下文，O 是结果，F 是函数包里单个函数的可调用类型。
 /// 模块应保持无状态。注册表借给房间期间无法替换其中的模块。
 pub struct Registry<C, O, F> {
     parsers: BTreeMap<String, Parser<F>>,
-    evaluators: BTreeMap<String, Evaluator<C, O>>,
+    evaluators: BTreeMap<String, Evaluator<C, O, F>>,
     packs: BTreeMap<String, Vec<Function<F>>>,
 }
 
@@ -66,7 +85,31 @@ impl<C, O, F: Clone> Registry<C, O, F> {
         let parser = Parser {
             output: TypeId::of::<T>(),
             grammar,
-            parse: Box::new(move |text, functions| Ok(Box::new(parse(text, functions)?))),
+            input: Input::Names(Rc::new(move |text, functions| {
+                Ok(Box::new(parse(text, functions)?))
+            })),
+        };
+        register(&mut self.parsers, "解析器", id, parser)
+    }
+
+    /// 装配时由 Parser 校验整张表。切换规则时基于筛选结果重新准备解析器。
+    /// 返回的闭包只能看见记法数据与输入文本，不接收函数实现。
+    pub fn register_declared_parser<T: 'static, P>(
+        &mut self,
+        id: &str,
+        grammar: Grammar,
+        prepare: impl Fn(&[Spelling]) -> Result<P, String> + 'static,
+    ) -> Result<(), String>
+    where
+        P: Fn(&str) -> Result<T, String> + 'static,
+    {
+        let parser = Parser {
+            output: TypeId::of::<T>(),
+            grammar,
+            input: Input::Declared(Box::new(move |spellings| {
+                let parse = prepare(spellings)?;
+                Ok(Rc::new(move |text, _| Ok(Box::new(parse(text)?))))
+            })),
         };
         register(&mut self.parsers, "解析器", id, parser)
     }
@@ -76,11 +119,20 @@ impl<C, O, F: Clone> Registry<C, O, F> {
         id: &str,
         evaluate: impl Fn(&C, T) -> Result<O, String> + 'static,
     ) -> Result<(), String> {
+        self.register_function_evaluator(id, move |context, parsed, _| evaluate(context, parsed))
+    }
+
+    /// 按本局生效的函数 ID 求值。可以在这里校验外部模块返回的指令与参数个数。
+    pub fn register_function_evaluator<T: 'static>(
+        &mut self,
+        id: &str,
+        evaluate: impl Fn(&C, T, &BTreeMap<String, Implementation<F>>) -> Result<O, String> + 'static,
+    ) -> Result<(), String> {
         let evaluator = Evaluator {
             input: TypeId::of::<T>(),
-            evaluate: Box::new(move |context, parsed| {
+            evaluate: Box::new(move |context, parsed, functions| {
                 let value = parsed.downcast::<T>().map_err(|_| "模块绑定类型不一致")?;
-                evaluate(context, *value)
+                evaluate(context, *value, functions)
             }),
         };
         register(&mut self.evaluators, "求值器", id, evaluator)
@@ -150,11 +202,19 @@ impl<C, O, F: Clone> Registry<C, O, F> {
                 .ok_or_else(|| format!("找不到函数包「{id}」"))?;
             packs.push((id.as_str(), functions.as_slice()));
         }
-        let vocabulary = Vocabulary::bind(&parser.grammar, &packs, &mode.required_functions)
+        let declared = matches!(parser.input, Input::Declared(_));
+        let vocabulary =
+            Vocabulary::bind(&parser.grammar, &packs, &mode.required_functions, declared)
+                .map_err(|err| format!("解析器「{parser_id}」，{err}"))?;
+        let full = vocabulary.filter(&ModeRules::new(&mode.id))?;
+        let parse = parser
+            .input
+            .prepare(&full.spellings)
             .map_err(|err| format!("解析器「{parser_id}」，{err}"))?;
         Ok(Binding {
             title: mode.title.clone(),
-            parse: parser.parse.as_ref(),
+            input: &parser.input,
+            full: Rc::new(Active { table: full, parse }),
             evaluate: evaluator.evaluate.as_ref(),
             vocabulary,
         })
@@ -163,7 +223,24 @@ impl<C, O, F: Clone> Registry<C, O, F> {
 
 pub(crate) struct Binding<'a, C, O, F> {
     pub title: String,
-    pub parse: &'a Parse<F>,
-    pub evaluate: &'a Evaluate<C, O>,
+    input: &'a Input<F>,
+    full: Rc<Active<F>>,
+    pub evaluate: &'a Evaluate<C, O, F>,
     pub vocabulary: Vocabulary<F>,
+}
+
+pub(crate) struct Active<F> {
+    pub table: Effective<F>,
+    pub parse: Rc<Parse<F>>,
+}
+
+impl<C, O, F: Clone> Binding<'_, C, O, F> {
+    pub fn prepare(&self, rule: &ModeRules) -> Result<Rc<Active<F>>, String> {
+        if rule.disabled_functions.is_empty() && rule.disabled_symbols.is_empty() {
+            return Ok(Rc::clone(&self.full));
+        }
+        let table = self.vocabulary.filter(rule)?;
+        let parse = self.input.prepare(&table.spellings)?;
+        Ok(Rc::new(Active { table, parse }))
+    }
 }

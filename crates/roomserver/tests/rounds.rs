@@ -97,6 +97,7 @@ fn function_and_spelling_filters_apply_to_both_hints_and_execution() {
     let mut modules = modules().unwrap();
     let conjugate = Function {
         id: "complex.conjugate".into(),
+        arity: 1,
         symbols: vec![
             Symbol::new("conj", "conj(z)", "复共轭"),
             Symbol::new("bar", "bar(z)", "复共轭"),
