@@ -9,11 +9,13 @@ Graphwar Universe (GWU) 是一个以数学函数弹道对战游戏 [Graphwar](ht
 
 ## 当前状态
 
-项目处于原型阶段。[乘方实验](crates/roomserver/examples/powers/main.rs) 已能在本地验证解析分组、求值与模块接口匹配。[RoomServer 入口](crates/roomserver/src/main.rs) 仍只输出版本号，房间运行时、网络层及图形客户端尚未实现。
+项目处于原型阶段。已有两个可独立运行的本地实验，分别验证[乘方分组](#乘方分组)和[复数轨迹](#复数轨迹)。[RoomServer 入口](crates/roomserver/src/main.rs) 仍只输出版本号，房间运行时、网络层及图形客户端尚未实现。
 
 ## 本地运行
 
-需要支持 Rust 2024 Edition 的工具链。在仓库根目录运行第一个实验。
+需要支持 Rust 2024 Edition 的工具链。以下命令均在仓库根目录执行。首次构建实验时 Cargo 会按需下载依赖。
+
+### 乘方分组
 
 ```sh
 cargo run -p gwu-roomserver --example powers
@@ -37,7 +39,27 @@ cargo run -p gwu-roomserver --example powers -- --mismatch
 
 读代码可以从 [`power` 中的 `match`](crates/roomserver/examples/powers/parser.rs) 开始。左结合只读取紧邻的操作数，右结合递归解析整个右侧。两种表示各自实现 `Build`，分别由 [AST 求值器](crates/roomserver/examples/powers/ast.rs) 递归求值、[前缀求值器](crates/roomserver/examples/powers/prefix.rs) 从右向左扫描求值。
 
-运行 `cargo test --workspace` 可检查[验收样例](crates/roomserver/examples/powers/tests.rs)。运行 `cargo run -p gwu-roomserver` 可查看 RoomServer 版本号。
+### 复数轨迹
+
+[`fields` 实验](crates/complex-fields/examples/fields.rs) 使用独立的 [`gwu-complex-fields` 模块](crates/complex-fields/src/lib.rs)。实验将表达式[解析为函数](crates/complex-fields/src/expression.rs)，再把同一个函数交给[两种求值器](crates/complex-fields/src/trajectory.rs)。默认从原点发射 `i`，也可以依次传入表达式、发射点横坐标和纵坐标。
+
+```sh
+cargo run --example fields
+cargo run --example fields -- 'i*z' 1 0
+```
+
+| 输入与发射点 | 位移场（映射水平射线并校正起点） | 速度场（沿当前位置的速度积分） |
+|---|---|---|
+| `i`，原点 | 始终停在原点 | 沿虚轴向上，$t=1$ 时到达 $(0,1)$ |
+| `i*z`，$(1,0)$ | 竖直向上，$t=1$ 时到达 $(1,1)$ | 沿单位圆逆时针运动，$t=1$ 时到达 $(\cos 1,\sin 1)$ |
+
+这个实验支持十进制整数和小数、`i`、`z`、`+`、`-`、`*` 和圆括号，最长 256 字节。乘法需要显式写出，例如 `2*i`。两种模式都在 $0\le t\le 1$ 上按 $1/128$ 的间隔采样。即使弹头静止，参数仍会推进。终端摘录每隔 32 步的位置，另显示最后一个采样点和终止原因。
+
+速度场使用四阶龙格–库塔法（RK4）。每步从同一起点试算一个整步和两个半步，取两个半步的结果 $q$。若两个候选终点相距超过 $10^{-8}\max(1,\mid q\mid)$，则舍弃本步并停止。任一模式遇到非有限值也会停止。若有轨迹提前结束，实验会保留此前通过检查的点并以非零状态退出。这个局部检查无法保证全程误差，也无法定位所有奇点。
+
+### 验证
+
+运行 `cargo test --workspace` 可检查[乘方分组](crates/roomserver/examples/powers/tests.rs)与[复数轨迹](crates/complex-fields/tests/trajectories.rs)。用 `cargo test -p gwu-complex-fields --test trajectories -- --nocapture --test-threads=1` 查看各用例相对解析解的最大位置误差。运行 `cargo run -p gwu-roomserver` 可查看 RoomServer 版本号。
 
 ## 文档索引
 
