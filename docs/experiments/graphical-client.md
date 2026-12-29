@@ -22,9 +22,9 @@ python3 client/run.py
 
 ## 显示与验证
 
-[连接脚本](../../client/godot/local_link.gd)提供 `send_action(action, payload, preview)`。同一连接可以传递不同形状的参数。待回复队列保留发送时的参数副本，后续编辑不会改写已经发送的请求。现有连接只支持一问一答。
+[连接脚本](../../client/godot/local_link.gd)提供 `send_action(action, payload, preview)`。同一连接可以传递不同形状的参数。待回复队列保留发送时的参数副本，后续编辑不会改写已经发送的请求。动作回复、房间清单与主动事件分别通过 `answered`、`room_received` 和 `updated` 交付。
 
-[绘图适配器](../../client/godot/plot_link.gd)只接手输入为 `gwu.formula/v1`、输出为 `gwu.curve/v1` 的动作。模式名、词表和取景参数来自 `meta`。`plot.bounds` 只给出初始视野，当前房间没有固定的 `world` 边界。
+[绘图适配器](../../client/godot/plot_link.gd)只接手输入为 `gwu.formula/v1`、输出为 `gwu.curve/v1` 的动作。它仍要求一问一答，遇到带事件流的房间会明确拒绝。模式名、词表和取景参数来自 `meta`。`plot.bounds` 只给出初始视野，当前房间没有固定的 `world` 边界。
 
 [编辑公式](../../client/godot/main.gd)时，只有允许预览的动作才会触发请求。预览和提交都发送原文，公式标题按回复中可选的 `payload.powers` 排版。[画布](../../client/godot/plane.gd)依次播放 `payload.events`，保留折返，在 `break` 处断开。
 
@@ -37,4 +37,4 @@ python3 client/run.py --test-render
 - `--build-only` 只构建本机桥接库并导入资源，之后可在编辑器打开 [project.godot](../../client/godot/project.godot)。
 - [无窗口集成测试](../../client/godot/tests/smoke.gd)加载正式场景和桥接库，检查空白启动、预览、错误恢复、模式切换、重播和外部函数包。它不检查像素或真实设备的输入法。
 - [窗口渲染测试](../../client/godot/tests/render.gd)读取帧缓冲区，检查边界投影、虚线预览和断点。边界和分段路径由测试提供。Linux 无桌面环境可用 `LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1920x1200x24' python3 client/run.py --test-render`。
-- [独立连接测试](../../client/godot/tests/room_link.gd)通过 `python3 tools/check-isolation.py --godot` 运行，另需 [Wasm 房间工具链](../../experiments/wasm-room/README.md)。脚本只复制连接和测试脚本，在临时房间副本去掉主动推送并加入[多字段动作](../../experiments/wasm-room/tests/point.json)，直接接入真实的 `stdio` 进程。向量、命令文本和按 `meta.fields` 组装的对象走同一个 `send_action`。测试核对预览、拒绝、提交及发送后继续编辑时的参数快照。这里使用阻塞管道，不创建可见控件。绘图界面仍走异步本地桥接。
+- [独立连接测试](../../client/godot/tests/room_link.gd)通过 `python3 tools/check-isolation.py --godot` 运行，另需 [Wasm 房间工具链](../../experiments/wasm-room/README.md)。临时房间副本保留定时任务并加入[多字段动作](../../experiments/wasm-room/tests/point.json)。独立项目通过非阻塞管道接入真实的 `stdio` 进程。向量、命令文本和按 `meta.fields` 组装的对象走同一个 `send_action`。测试按实际消息顺序核对预览、拒绝、提交、空闲和排队时的更新及发送后继续编辑时的参数快照。清单刷新、多流同拍及无效事件另用模拟消息核验。这里不创建可见控件。绘图界面仍走异步本地桥接。

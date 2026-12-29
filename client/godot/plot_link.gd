@@ -10,7 +10,7 @@ var _plots := {}
 
 
 func _init() -> void:
-	actions_received.connect(_plot_actions)
+	room_received.connect(_plot_actions)
 	answered.connect(_plot_reply)
 
 
@@ -30,8 +30,11 @@ func evaluate(action: String, expression: String, preview: bool) -> void:
 	send_action(action, {"expression": expression}, preview)
 
 
-func _plot_actions(room: String, actions: Array) -> void:
+func _plot_actions(room: String, actions: Array, streams: Array) -> void:
 	_plots.clear()
+	if not streams.is_empty():
+		_fail("当前绘图界面仅支持一问一答，无法接收房间主动推送")
+		return
 	var modes := []
 	for action in actions:
 		if not action is Dictionary or action.get("input") != INPUT or action.get("output") != OUTPUT:

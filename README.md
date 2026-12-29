@@ -65,7 +65,7 @@ cargo test --manifest-path experiments/Cargo.toml --locked -p gwu-wasm-host
 
 如果只想验证框架与模块能否分开，安装 Python 3.11 或更新版本及 `wasm32-wasi-ghc` 和 `wasm32-wasi-clang` 后运行 `python3 tools/check-isolation.py --wasm`。脚本先测公共三包，再只加 `wasm-host` 和 `wasm-room`，从源码构建客体，测试原生和跨语言实现能否接收同一组客户端消息。这一步在临时副本中让 Cargo 移除无关实验的锁定条目，核对剩下的外部依赖和原锁一致后再用 `--locked` 测试。
 
-有 Godot 时可改用 `python3 tools/check-isolation.py --godot`。它包含 `--wasm` 的全部检查，随后单独提取[连接脚本](client/godot/local_link.gd)，在没有绘图代码、资源和桥接库的临时项目里连接刚刚构建的 Wasm 房间，用同一个 `send_action` 发送向量、命令文本和按房间声明组装的多字段对象。
+有 Godot 时可改用 `python3 tools/check-isolation.py --godot`。它包含 `--wasm` 的全部检查，随后单独提取[连接脚本](client/godot/local_link.gd)，在没有绘图代码、资源和桥接库的临时项目里连接刚刚构建的 Wasm 房间。向量、命令文本和按房间声明组装的多字段对象都通过 `send_action` 发送。空闲和等待操作回复时都能收到房间主动更新。
 
 [乘方](experiments/wasm-powers/README.md)与[实数词表](experiments/wasm-expressions/README.md)另行验证 Haskell 解析和 C 求值。完整实验测试需先准备 `wasm32-wasi-ghc` 和 `wasm32-wasi-clang`。缺失 Wasm 产物时相关测试会失败。
 

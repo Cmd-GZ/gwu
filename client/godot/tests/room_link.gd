@@ -1,11 +1,17 @@
 extends SceneTree
 
-# 独立项目中没有绘图脚本和 GDExtension。仅测试使用阻塞管道，外层进程有超时。
+# 独立项目中没有绘图脚本和 GDExtension。由外层测试控制进程超时。
 const Link := preload("res://local_link.gd")
+var link := Link.new()
+var position := [0.0, 0.0]
+var idle_updates := 0
+var queued_updates := 0
+var results := []
 
 
 class Pipe:
 	var io: FileAccess
+	var bytes := PackedByteArray()
 
 	func request(text: String) -> bool:
 		io.store_line(text)
@@ -13,32 +19,137 @@ class Pipe:
 		return io.get_error() == OK
 
 	func poll() -> String:
-		return io.get_line()
+		# 非阻塞管道可以拆开一行甚至一个 UTF-8 字符。按行切分后再解码。
+		var end := bytes.find(10)
+		if end < 0:
+			bytes.append_array(io.get_buffer(4096))
+			end = bytes.find(10)
+		if end < 0:
+			return ""
+		var line := bytes.slice(0, end).get_string_from_utf8()
+		bytes = bytes.slice(end + 1)
+		return line
 
 	func close() -> void:
 		io.close()
+
+
+class Scripted:
+	var incoming: Array = []
+
+	func request(_text: String) -> bool:
+		return true
+
+	func poll() -> String:
+		return "" if incoming.is_empty() else JSON.stringify(incoming.pop_front())
+
+	func close() -> void:
+		incoming.clear()
+
+
+func _check_streams() -> bool:
+	# 单独构造真实样例不产生的消息。两条流可共享一拍，刷新清单不能重置时钟。
+	var channel := Scripted.new()
+	var conn := Link.new()
+	root.add_child(conn)
+	var seen := []
+	conn.room_received.connect(func(_room, actions, _streams): seen.append(actions.size()))
+	conn.updated.connect(func(event): seen.append(event.stream))
+	conn.answered.connect(func(request, _reply): seen.append(request.action))
+	conn.failed.connect(func(_reason): seen.append("failed"))
+	var a := {"id":"a", "output":"v1"}
+	var b := {"id":"b", "output":"v1"}
+	var join := {"type":"joined", "room":"r", "actions":[], "streams":[a,b]}
+	var run := {"id":"run", "input":"v1", "output":"v1", "preview":false}
+	var enabled := join.merged({"actions":[run]}, true)
+	var event := {"type":"update", "room":"r", "tick":4, "stream":"a", "payload":null}
+	var hello := [{"type":"rooms", "rooms":["r"]}, enabled]
+	conn.start(channel)
+	channel.incoming = hello.duplicate(true)
+	conn._process(0)
+	conn.send_action("run", {})
+	channel.incoming = [
+		event, enabled, event.merged({"stream":"b"}, true),
+		{"type":"accepted", "id":1, "room":"r", "action":"run", "payload":null},
+		join.merged({"streams":[b]}, true), join, event,
+	]
+	conn._process(0)
+	if seen != [1, "a", 1, "b", "run", 0, 0, "failed"] or not conn.pending.is_empty():
+		push_error("刷新或事件错误地消耗了请求 " + str(seen))
+		return false
+	for invalid in [
+			join.merged({"room":"elsewhere"}, true), join.merged({"streams":[a,a]}, true),
+			event.merged({"room":"elsewhere"}, true), event.merged({"stream":"missing"}, true),
+			event.merged({"tick":3, "stream":"b"}, true), event.merged({"tick":4.5}, true),
+			event.merged({"tick":9007199254740992}, true),
+			{"type":"update", "room":"r", "stream":"b", "tick":5},
+	]:
+		seen.clear()
+		conn.start(channel)
+		channel.incoming = hello + [event, invalid]
+		conn._process(0)
+		if seen != [1, "a", "failed"]:
+			push_error("错误事件未被拒绝 " + str(invalid) + " " + str(seen))
+			return false
+	conn.queue_free()
+	return true
 
 
 func _initialize() -> void:
 	_run.call_deferred()
 
 
+func _fail(reason: String) -> void:
+	push_error(reason)
+	link.close()
+	quit(1)
+
+
+# 按房间实际执行次序核对，不假定两条请求间恰好推进几拍。
+func _updated(event: Dictionary) -> void:
+	position = [-position[1], position[0]]
+	if event.stream != "position" or event.payload != position:
+		_fail("坐标更新不符 " + str(event))
+	if link.pending.is_empty():
+		idle_updates += 1
+	else:
+		queued_updates += 1
+
+
+func _answered(request: Dictionary, reply: Dictionary) -> void:
+	results.append([request.payload, reply.type, reply.get("id")])
+	if reply.type == "rejected":
+		return
+	var expected: Array
+	match typeof(request.payload):
+		TYPE_ARRAY:
+			expected = [2.0, 3.0]
+		TYPE_DICTIONARY:
+			expected = [0.0, -7.0]
+		TYPE_STRING:
+			expected = [position[1], position[0]]
+	if reply.payload != expected:
+		_fail("操作结果不符 " + str(reply))
+	if reply.type == "accepted":
+		position = expected
+
+
 func _run() -> void:
-	var args := OS.get_cmdline_user_args()
-	var child := OS.execute_with_pipe(args[0], ["stdio", args[1], "lab"])
-	if child.is_empty():
-		push_error("无法启动房间")
+	if not _check_streams():
 		quit(1)
+		return
+	var args := OS.get_cmdline_user_args()
+	var child := OS.execute_with_pipe(args[0], ["stdio", args[1], "lab", "25"], false)
+	if child.is_empty():
+		_fail("无法启动房间")
 		return
 	var pipe := Pipe.new()
 	pipe.io = child.stdio
-	var link := Link.new()
 	root.add_child(link)
 	var formats := {}
 	var fields := {}
-	var results := []
-	link.actions_received.connect(func(room, actions):
-		if room == "lab":
+	link.room_received.connect(func(room, actions, streams):
+		if room == "lab" and streams == [{"id": "position", "output": "vec2i/v1"}]:
 			for action in actions:
 				formats[action.input] = action.id
 				if action.input == "point/v1":
@@ -46,20 +157,23 @@ func _run() -> void:
 						if field.type == "integer":
 							fields[field.id] = int(field.default)
 	)
-	link.answered.connect(func(request, reply):
-		results.append([request.payload, reply.type, reply.get("id"), reply.get("payload")])
-	)
-	link.failed.connect(func(reason): push_error(reason))
+	link.answered.connect(_answered)
+	link.updated.connect(_updated)
+	link.failed.connect(_fail)
 	link.start(pipe)
-	link._process(0)
+	await link.room_received
 	if not formats.has_all(["vec2i/v1", "command/v1", "point/v1"]) or fields != {"x": 0, "y": 0}:
-		push_error("房间缺少输入格式")
-		link.close()
-		quit(1)
+		_fail("房间缺少输入格式或事件流")
 		return
 	var point := [2, 3]
 	link.send_action(formats["vec2i/v1"], point)
 	point[0] = 99
+	await link.answered
+	await link.updated
+	# 等到下一份真实更新已抵达管道，再排入请求，保证先读到的更新不会消耗请求。
+	link.set_process(false)
+	while pipe.bytes.find(10) < 0 and pipe.io.get_length() == 0:
+		await process_frame
 	link.send_action(formats["command/v1"], "/swap", true)
 	link.send_action(formats["command/v1"], "unknown")
 	link.send_action(formats["command/v1"], "/swap")
@@ -67,19 +181,22 @@ func _run() -> void:
 	link.send_action(formats["point/v1"], fields)
 	fields.y = 80
 	link.send_action(formats["command/v1"], "/swap")
-	link._process(0)
+	while not link.pending.is_empty():
+		await process_frame
 	link.close()
+	if idle_updates == 0 or queued_updates == 0:
+		_fail("未覆盖空闲和排队时的推送")
+		return
 	# 保留发送端的整数快照。Godot 将 JSON 数字读成浮点数。
 	if results != [
-			[[2, 3], "accepted", 1.0, [2.0, 3.0]],
-			["/swap", "preview", null, [3.0, 2.0]],
-			["unknown", "rejected", null, null],
-			["/swap", "accepted", 2.0, [3.0, 2.0]],
-			[{"x": 0, "y": -7}, "accepted", 3.0, [0.0, -7.0]],
-			["/swap", "accepted", 4.0, [-7.0, 0.0]],
+			[[2, 3], "accepted", 1.0],
+			["/swap", "preview", null],
+			["unknown", "rejected", null],
+			["/swap", "accepted", 2.0],
+			[{"x": 0, "y": -7}, "accepted", 3.0],
+			["/swap", "accepted", 4.0],
 	]:
-		push_error("动作与回复不符 " + str(results))
-		quit(1)
+		_fail("动作与回复不符 " + str(results))
 		return
-	print("GWU_ROOM_LINK_OK")
+	print("GWU_ROOM_LINK_OK idle=", idle_updates, " queued=", queued_updates)
 	quit(0)

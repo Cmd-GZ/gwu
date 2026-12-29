@@ -74,10 +74,9 @@ def with_godot(tree, env):
     if not godot:
         raise SystemExit("找不到 Godot，请设置 GODOT")
     room = tree / "experiments/wasm-room"
-    # 当前连接只支持一问一答。独立房间的计时路径已在上一步实际运行。
+    # 只在临时副本增加一种输入。保留房间的定时任务，与请求回复共用标准输出。
     core = room / "core.json"
     config = json.loads(core.read_text(encoding="utf-8"))
-    config["tasks"] = []
     config["actions"].append(json.loads((room / "tests/point.json").read_text(encoding="utf-8")))
     core.write_text(json.dumps(config), encoding="utf-8")
     project = tree / "link"

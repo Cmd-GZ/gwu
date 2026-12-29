@@ -345,8 +345,8 @@ func _action_formats() -> void:
 	joined.streams = []
 	ui.link._receive(join, joined)
 	check(not ui.mode.is_empty(), "允许空推送列表")
-	ui.link._receive(submit, {"type":"update", "room":"R", "tick":1, "stream":"clock", "payload":1})
-	check(ui.mode.is_empty() and "一问一答" in ui.notice_full, "意外主动推送不能当作提交回复")
+	ui.link._dispatch({"type":"update", "room":"R", "tick":1, "stream":"clock", "payload":1})
+	check(ui.mode.is_empty() and "未声明" in ui.notice_full, "意外主动推送不能当作提交回复")
 	actions.pop_back()
 	ui.link._receive(join, joined)
 	check(ui.mode.is_empty() and ui.fire.disabled and not ui.editor.editable
