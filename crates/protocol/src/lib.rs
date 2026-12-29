@@ -215,6 +215,31 @@ mod tests {
     }
 
     #[test]
+    fn keys_are_unique_per_object_after_json_escapes_are_decoded() {
+        let read = |body: &str| {
+            let text = format!(r#"{{"type":"submit","action":"a","payload":{body}}}"#);
+            decode::<Request>(text.as_bytes())
+        };
+        for body in [
+            r#"{"":1,"":null}"#,
+            r#"[{"x":{"a":2},"x":false}]"#,
+            r#"{"a":[{"k":0,"\u006B":1}]}"#,
+            r#"{"🚀":false,"\ud83d\ude80":true}"#,
+            r#"{"a\"{":1,"a\u0022{":2}"#,
+        ] {
+            assert!(
+                read(body).unwrap_err().to_string().contains("重复"),
+                "{body}"
+            );
+        }
+        let valid = r#"{"k":[{"k":1},{"k":2}],"x":"{\"k\":3,\"k\":4}","a:b":"1e-9999"}"#;
+        assert!(read(valid).is_ok());
+        let invalid =
+            br#"{"type":"accepted","room":"r","action":"a","id":1,"payload":{"x":2,"x":3}}"#;
+        assert!(decode::<Reply>(invalid).is_err());
+    }
+
+    #[test]
     fn number_boundaries_do_not_turn_distinct_inputs_into_the_same_value() {
         let read = |n: &str| {
             let msg = format!(r#"{{"type":"submit","action":"a","payload":{{"arg":[{n}]}}}}"#);

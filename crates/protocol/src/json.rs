@@ -1,7 +1,7 @@
 //! 具名记录的 JSON 读法，供消息和其他声明共用。Serde 还允许用数组按字段顺序填充结构体，
 //! 因此对具名记录显式要求对象。直接转交原始 MapAccess，重复字段仍能报错。
 //! 记录内的状态、元数据和载荷不受这个限制。
-use std::{fmt, marker::PhantomData};
+use std::{borrow::Cow, collections::BTreeSet, fmt, marker::PhantomData};
 
 use serde::{
     Deserialize, Deserializer,
@@ -31,21 +31,50 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Record<T> {
 /// 读取一个顶层为对象的 JSON 文档，保留对重复字段的检查。
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
     let record = serde_json::from_slice::<Record<T>>(bytes)?;
-    check_numbers(bytes)?;
+    check_literals(bytes)?;
     Ok(record.0)
 }
 
-// 先由 serde_json 验证完整文法，再从原文检查两种 Value 中已经无法识别的损失：
-// 超出 64 位整数范围后回退到浮点，以及非零小数下溢到零。跳过字符串和转义，
-// 表达式、标识等文本中的数字由对应模块解释。
-fn check_numbers(bytes: &[u8]) -> serde_json::Result<()> {
+// 先由 serde_json 验证完整文法，再从原文检查 Value 中已经无法识别的损失。
+// 同一对象的重复键会被覆盖，超大整数会回退到浮点数，非零小数可能下溢到零。
+fn check_literals(bytes: &[u8]) -> serde_json::Result<()> {
+    let mut objects = Vec::new();
+    let mut string = 0..0;
     let mut quoted = false;
     let mut offset = 0;
     while let Some(&byte) = bytes.get(offset) {
         match byte {
-            b'"' => quoted = !quoted,
+            b'"' => {
+                if quoted {
+                    string.end = offset;
+                } else {
+                    string.start = offset + 1;
+                }
+                quoted = !quoted;
+            }
             b'\\' if quoted => offset += 1,
-            b'-' | b'0'..=b'9' if !quoted => {
+            _ if quoted => {}
+            b'{' => objects.push(BTreeSet::new()),
+            b'}' => {
+                objects.pop();
+            }
+            b':' => {
+                // 冒号前的字符串一定是当前对象的键。只有带转义的键需要另行解码。
+                let raw = &bytes[string.clone()];
+                let key = if raw.contains(&b'\\') {
+                    let token = &bytes[string.start - 1..=string.end];
+                    Cow::Owned(serde_json::from_slice::<String>(token)?.into_bytes())
+                } else {
+                    Cow::Borrowed(raw)
+                };
+                if !objects.last_mut().expect("对象内的字段").insert(key) {
+                    return Err(serde::de::Error::custom(format!(
+                        "第 {} 字节的对象字段重复",
+                        string.start
+                    )));
+                }
+            }
+            b'-' | b'0'..=b'9' => {
                 let start = offset;
                 while matches!(
                     bytes.get(offset),
@@ -53,32 +82,36 @@ fn check_numbers(bytes: &[u8]) -> serde_json::Result<()> {
                 ) {
                     offset += 1;
                 }
-                let token = &bytes[start..offset];
-                let mantissa = token.split(|&c| matches!(c, b'e' | b'E')).next().unwrap();
-                let integer = mantissa.len() == token.len() && !mantissa.contains(&b'.');
-                if integer && token.len() >= 19 {
-                    let n = serde_json::from_slice::<serde_json::Number>(token)?;
-                    if !n.is_i64() && !n.is_u64() {
-                        return Err(serde::de::Error::custom(format!(
-                            "第 {} 字节的整数超出 i64/u64 范围",
-                            start + 1
-                        )));
-                    }
-                } else if !integer
-                    && (token.len() >= 324 || mantissa.len() != token.len())
-                    && mantissa.iter().any(|c| matches!(c, b'1'..=b'9'))
-                    && serde_json::from_slice::<f64>(token)? == 0.0
-                {
-                    return Err(serde::de::Error::custom(format!(
-                        "第 {} 字节的非零数下溢为零",
-                        start + 1
-                    )));
-                }
+                check_number(&bytes[start..offset], start + 1)?;
                 continue;
             }
             _ => {}
         }
         offset += 1;
+    }
+    Ok(())
+}
+
+fn check_number(token: &[u8], position: usize) -> serde_json::Result<()> {
+    let mantissa = token.split(|&c| matches!(c, b'e' | b'E')).next().unwrap();
+    let integer = mantissa.len() == token.len() && !mantissa.contains(&b'.');
+    if integer && token.len() >= 19 {
+        let n = serde_json::from_slice::<serde_json::Number>(token)?;
+        if !n.is_i64() && !n.is_u64() {
+            return Err(serde::de::Error::custom(format!(
+                "第 {} 字节的整数超出 i64/u64 范围",
+                position
+            )));
+        }
+    } else if !integer
+        && (token.len() >= 324 || mantissa.len() != token.len())
+        && mantissa.iter().any(|c| matches!(c, b'1'..=b'9'))
+        && serde_json::from_slice::<f64>(token)? == 0.0
+    {
+        return Err(serde::de::Error::custom(format!(
+            "第 {} 字节的非零数下溢为零",
+            position
+        )));
     }
     Ok(())
 }

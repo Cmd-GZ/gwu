@@ -94,6 +94,12 @@ fn one_handler_accepts_the_same_fields_for_preview_and_submit() {
         }
     }
     assert_eq!(*session.room().state(), [2., 3.]);
+    // 同一参数写了两次，处理器无法知道哪个值才是玩家选中的。
+    let ambiguous =
+        br#"{"type":"submit","action":"move","payload":{"axis":"x","\u0061xis":"y","delta":3}}"#;
+    let response = session.exchange(ambiguous);
+    assert!(matches!(response, Reply::Rejected { .. }), "{response:?}");
+    assert_eq!(*session.room().state(), [2., 3.]);
     for (id, y) in [(1, 4.), (2, 5.)] {
         assert_eq!(
             session.exchange(&message("submit", &payload)),
