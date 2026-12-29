@@ -242,6 +242,56 @@ fn adding_a_command_shares_state_and_ids_but_preview_does_not_commit() {
 }
 
 #[test]
+fn overlong_requests_are_rejected_once_without_consuming_the_next_line() {
+    use gwu_roomserver::MAX_REQUEST_BYTES;
+    use std::io::BufReader;
+
+    let (modules, route) = rotor();
+    let core = Core::new("coordinates", vec![route]);
+    let room = modules.open(&core, &Ruleset::all(&core), [0., 0.]).unwrap();
+    let mut session = Session::new("lab", room).unwrap();
+    let padded = |size| {
+        let mut line = SET.to_vec();
+        line.resize(size, b' ');
+        line
+    };
+    let exact = padded(MAX_REQUEST_BYTES);
+    let extra = padded(MAX_REQUEST_BYTES + 1);
+    let mut input = b"{\"type\":\"join\",\"room\":\"lab\"}\n".to_vec();
+    for (line, eol) in [
+        (extra.as_slice(), "\r\n"),
+        (&exact, "\r\n"),
+        (&padded(3 * MAX_REQUEST_BYTES), "\n"),
+        (&exact, "\n"),
+        (&extra, "\n"),
+        (SET, ""),
+    ] {
+        input.extend_from_slice(line);
+        input.extend_from_slice(eol.as_bytes());
+    }
+    let mut output = Vec::new();
+    session
+        .serve(BufReader::with_capacity(127, input.as_slice()), &mut output)
+        .unwrap();
+    let mut responses = output.as_slice();
+    let mut next = || gwu_protocol::receive::<Reply>(&mut responses).unwrap();
+    assert!(matches!(next(), Some(Reply::Joined { .. })));
+    for expected in 1..=3 {
+        assert!(matches!(next(), Some(Reply::Rejected { reason }) if reason.contains("超过")));
+        assert!(matches!(next(), Some(Reply::Accepted { id, .. }) if id == expected));
+    }
+    assert!(next().is_none());
+
+    // 进程内直接提交与管道使用相同上限。EOF 后可重新加入。
+    join(&mut session, "lab");
+    assert!(matches!(session.exchange(&extra), Reply::Rejected { .. }));
+    assert!(matches!(
+        session.exchange(&exact),
+        Reply::Accepted { id: 4, .. }
+    ));
+}
+
+#[test]
 fn a_timed_room_rejects_an_incompatible_driver_before_consuming_input() {
     use std::{io::ErrorKind, sync::mpsc, time::Duration};
 

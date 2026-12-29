@@ -3,6 +3,8 @@
 
 mod driver;
 
+pub use driver::{Incoming, MAX_REQUEST_BYTES};
+
 use gwu_framework::{Room, Ruleset};
 use gwu_protocol::{Offer, Reply, Request};
 use serde_json::Value;
@@ -97,10 +99,7 @@ impl<'a, S> Session<'a, S> {
 
     /// 错误仅拒绝当前消息，后续请求仍能处理。
     pub fn exchange(&mut self, input: &[u8]) -> Reply {
-        gwu_protocol::decode(input)
-            .map_err(|error| format!("请求格式错误，{error}"))
-            .and_then(|request| self.handle(request))
-            .unwrap_or_else(|reason| Reply::Rejected { reason })
+        self.respond(Incoming::parse(input))
     }
 
     /// 断开连接会停止投递，但不会阻止宿主推进房间。

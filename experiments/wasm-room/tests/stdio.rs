@@ -1,5 +1,5 @@
 //! 运行真正的本地进程。写入一次向量，保持输入管道开放，检查主动更新。
-use std::io::BufReader;
+use std::io::{BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -62,6 +62,19 @@ fn the_process_sends_updates_without_polling_and_exits_on_eof() {
     };
     send(&mut input, &Request::Join { room: "lab".into() }).unwrap();
     assert!(matches!(next(), Reply::Joined {room, ..} if room=="lab"));
+    // 读线程正在丢弃超长输入，暂不发送换行。房间仍须独立推进。
+    input
+        .write_all(&vec![b' '; gwu_roomserver::MAX_REQUEST_BYTES + 1024])
+        .unwrap();
+    assert!(matches!(next(), Reply::Update { .. }));
+    input.write_all(b"\n").unwrap();
+    loop {
+        match next() {
+            Reply::Update { .. } => continue,
+            Reply::Rejected { reason } if reason.contains("超过") => break,
+            other => panic!("超长输入未正确拒绝 {other:?}"),
+        }
+    }
     send(
         &mut input,
         &Request::Submit {

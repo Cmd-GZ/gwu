@@ -2,7 +2,7 @@
 use std::{
     env,
     ffi::OsStr,
-    io::{self, BufRead, Write},
+    io::{self, Write},
     path::Path,
     process::ExitCode,
     sync::mpsc,
@@ -11,6 +11,7 @@ use std::{
 };
 
 use gwu_protocol::send;
+use gwu_roomserver::Incoming;
 use gwu_wasm_host::Cache;
 use gwu_wasm_room::Bundle;
 
@@ -36,8 +37,9 @@ fn serve(bundle: &Bundle, room: &OsStr, interval: Option<&OsStr>) -> Result<(), 
     let (sender, requests) = mpsc::sync_channel(1);
     let reader = thread::Builder::new()
         .spawn(move || -> io::Result<()> {
-            for line in io::stdin().lock().split(b'\n') {
-                if sender.send(line?).is_err() {
+            let mut input = io::stdin().lock();
+            while let Some(request) = Incoming::read(&mut input)? {
+                if sender.send(request).is_err() {
                     break;
                 }
             }
