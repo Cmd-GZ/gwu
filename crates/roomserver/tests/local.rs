@@ -5,7 +5,14 @@ use std::path::Path;
 use std::process::Command;
 
 use gwu_client::{Options, run};
-use gwu_protocol::{Reply, receive};
+use gwu_protocol::{Event, PowerSpan, Reply, receive};
+
+fn replies(input: &str) -> impl Iterator<Item = Reply> {
+    let mut bytes = Vec::new();
+    gwu_roomserver::serve(input.as_bytes(), &mut bytes, "[]").unwrap();
+    let mut stream = io::Cursor::new(bytes);
+    std::iter::from_fn(move || receive(&mut stream).unwrap())
+}
 
 fn client(script: &str, pack: Option<&Path>) -> io::Result<String> {
     let mut server = Command::new(env!("CARGO_BIN_EXE_gwu-roomserver"));
@@ -26,10 +33,10 @@ fn client(script: &str, pack: Option<&Path>) -> io::Result<String> {
     Ok(String::from_utf8(bytes).unwrap())
 }
 
-// 逐行比对同一个 t 上的解析解，四条基准轨迹在二进制浮点中都能精确表示。
+// 逐行比对同一个 t 上的解析解。所选基准在二进制浮点中都能精确表示。
 fn check(output: &str, shot: &str, expected: impl Fn(f64) -> (f64, f64)) {
     let mut lines = output.lines();
-    let header = format!("轨迹 {shot}  129 点  ParameterLimit");
+    let header = format!("轨迹 Local Room#{shot}  129 点  ParameterLimit");
     assert!(lines.any(|line| line == header), "未找到 {header}");
     for n in 0..=128 {
         let t = n as f64 / 128.0;
@@ -44,78 +51,109 @@ fn check(output: &str, shot: &str, expected: impl Fn(f64) -> (f64, f64)) {
 }
 
 #[test]
-fn one_client_four_trajectories_and_no_leftover_vocabulary() {
+fn default_script_switches_modes_in_one_room_with_shared_shot_ids() {
     let output = client(include_str!("../../../examples/local.txt"), None).unwrap();
+    assert_eq!(output.lines().next(), Some("可加入房间  Local Room"));
     assert!(!output.contains("拒绝"));
+    assert!(!output.contains("命令格式有误"));
     assert_eq!(output.matches("轨迹 ").count(), 4);
-    assert!(output.contains("  twice  twice(z)"));
-    assert!(output.contains("  twice(z)  将复数乘以 2"));
-    check(&output, "A#1  normal", |t| (1.0 + t, 2.0 + 2.0 * t + t * t));
-    check(&output, "B#1  map", |_| (0.0, 0.0));
-    check(&output, "B#2  velocity", |t| (0.0, t));
-    check(&output, "B#3  velocity", |t| (0.0, 2.0 * t));
-    assert_eq!(output.matches("房间 A 的可用模式").count(), 2);
-    let after = output.rsplit_once("房间 A 的可用模式").unwrap().1;
-    assert!(after.contains("没有匹配的记法"));
-    assert!(!after.contains("twice"));
-    assert!(!after.contains("velocity"));
+    assert!(output.contains("  sin  sin(x)"));
+    assert!(output.contains("  sin(x)  正弦"));
+    check(&output, "1  normal", |t| (t, t * t));
+    check(&output, "2  map", |_| (0.0, 0.0));
+    check(&output, "3  velocity", |t| (0.0, t));
+    check(&output, "4  normal", |t| (t, 2.0 * t));
 }
 
 #[test]
-fn practice_reports_midflight_hits_and_cuts_across_the_process_boundary() {
-    let hit = "fire normal 0.2x-6.2sin(0.115(x+19))\n";
-    let sigmoid = "fire normal (1+(2.718281828)^(-99(x-1.5)))^(-1)\n";
-    let output = client(
-        &format!("join 练习场\n{hit}{hit}{sigmoid}reset\n{hit}{sigmoid}"),
-        None,
-    )
-    .unwrap();
-    let shots: Vec<_> = output.split("轨迹 练习场#").skip(1).collect();
-    assert_eq!(shots.len(), 5);
-    for (index, shot) in shots.iter().enumerate() {
-        assert!(shot.starts_with(&format!("{}  normal ", index + 1)));
-        if matches!(index, 2 | 4) {
-            assert!(shot.contains("ObstacleHit"));
-            assert!(shot.contains("炸出弹坑"));
-        } else {
-            assert!(shot.contains("OutOfBounds"));
-            assert!(shot.contains("  t=1  (25, "));
-            assert_eq!(shot.contains("命中目标"), index != 1);
-        }
-    }
-    let craters: Vec<_> = output.lines().filter(|s| s.contains("炸出弹坑")).collect();
-    assert_eq!(craters[0], craters[1], "重置后同一个公式应炸在原处");
+fn preview_preserves_source_offsets_and_does_not_consume_a_shot() {
+    let mut responses = replies(
+        r#"{"type":"join","room":"Local Room"}
+{"type":"preview","mode":"normal","expression":"　2x ^ 2^3 \t"}
+{"type":"submit","mode":"normal","expression":"　2x ^ 2^3 \t"}
+"#,
+    );
+    let Some(Reply::Joined { room, modes }) = responses.next() else {
+        panic!("未返回房间声明")
+    };
+    assert_eq!(room, "Local Room");
+    let mut ids: Vec<_> = modes.iter().map(|mode| mode.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["map", "normal", "velocity"]);
+    assert!(
+        modes
+            .iter()
+            .all(|m| m.symbols.iter().all(|s| s.text != "twice"))
+    );
+    let Some(Reply::Preview {
+        events,
+        powers,
+        stop,
+    }) = responses.next()
+    else {
+        panic!("未返回预览")
+    };
+    assert_eq!(events.len(), 129);
+    assert_eq!(stop, "ParameterLimit");
+    assert_eq!(
+        powers,
+        [
+            PowerSpan { caret: 7, end: 9 },
+            PowerSpan { caret: 4, end: 9 }
+        ]
+    );
+    assert_eq!(
+        responses.next(),
+        Some(Reply::Shot {
+            room,
+            id: 1,
+            mode: "normal".into(),
+            events,
+            powers,
+            stop
+        })
+    );
+    assert!(responses.next().is_none());
 }
 
 #[test]
 fn both_grammars_report_the_first_invalid_character_and_recover() {
     let over = "　".repeat(86);
     let commands = format!(
-        "join A\nfire normal 1..2\nfire normal {over}x\nfire normal x\n\
-         join B\nfire map 1..2\nfire map {over}z\nfire map z"
+        "join Local Room\nfire normal 1..2\nfire normal {over}x\nfire normal\t  2x　@\n\
+         fire normal x\nfire map 1..2\nfire map {over}z\nfire velocity twice(i)\nfire map z"
     );
     let output = client(&commands, None).unwrap();
     assert_eq!(output.matches("解析失败，第 3 个字符").count(), 2);
     assert_eq!(output.matches("解析失败，第 86 个字符").count(), 2);
-    check(&output, "A#1  normal", |t| (1.0 + t, 2.0 + t));
-    check(&output, "B#1  map", |t| (t, 0.0));
+    assert!(output.contains("解析失败，第 6 个字符"));
+    assert!(output.contains("未知函数「twice」"));
+    check(&output, "1  normal", |t| (t, t));
+    check(&output, "2  map", |t| (t, 0.0));
 }
 
 #[test]
 fn early_stops_keep_only_accepted_samples_and_allow_another_shot() {
-    let commands = "join A\nfire normal (x-1.5)^-1\nfire normal (-1)^.5\n\
-                    join B\nfire velocity z*z+100\nfire velocity i\n";
+    let commands = "join Local Room\nfire normal (x-0.5)^-1\nfire normal (-1)^.5\n\
+                    fire velocity z*z+100\nfire velocity i\n";
     let output = client(commands, None).unwrap();
     let mut lines = output.lines();
-    assert!(lines.any(|line| line == "轨迹 A#1  normal  64 点  NonFinite"));
+    assert!(lines.any(|line| line == "轨迹 Local Room#1  normal  64 点  NonFinite"));
     for n in 0..64 {
         let t = n as f64 / 128.0;
         assert!(lines.next().unwrap().starts_with(&format!("  t={t}  ")));
     }
-    assert_eq!(lines.next(), Some("轨迹 A#2  normal  0 点  NonFinite"));
-    assert_eq!(lines.next(), Some("房间 B 的可用模式"));
-    assert!(lines.any(|line| line.starts_with("轨迹 B#1 ") && line.ends_with("StepMismatch")));
-    check(&output, "B#2  velocity", |t| (0.0, t));
+    assert_eq!(
+        lines.next(),
+        Some("轨迹 Local Room#2  normal  0 点  NonFinite")
+    );
+    assert!(
+        lines
+            .next()
+            .is_some_and(|line| line.starts_with("轨迹 Local Room#3  velocity ")
+                && line.ends_with("StepMismatch"))
+    );
+    check(&output, "4  velocity", |t| (0.0, t));
 }
 
 #[test]
@@ -137,53 +175,54 @@ fn a_pack_created_after_compilation_needs_no_client_updates() {
         .write_all(pack.to_string().as_bytes())
         .unwrap();
     let script = format!(
-        "join B\nhint velocity unknown\nhelp velocity {name}\nfire velocity {name}(i)\n\
-         fire map alias(z)\nfire velocity twice(i)\njoin A\nhelp normal {name}\n\
-         fire normal {name}(x)\nfire velocity i\nfire normal x"
+        "join Local Room\nhint velocity unknown\nhelp map {name}\nfire velocity {name}(i)\n\
+         fire map alias(z)\nhelp normal {name}\nfire normal alias(x)\nfire normal x"
     );
     let result = client(&script, Some(&path));
     fs::remove_file(path).unwrap();
     let output = result.unwrap();
     assert!(output.contains(&format!("  {name}  {name}(z)")));
     assert!(output.contains(&format!("  {name}(z)  临时函数 {pid}")));
-    check(&output, "B#1  velocity", |t| (0.0 - t, t * k as f64));
-    check(&output, "B#2  map", |t| (t * k as f64 + t * t, 0.0));
-    assert!(output.contains("未知函数「twice」"));
-    let after = output.split_once("房间 A 的可用模式").unwrap().1;
-    assert!(after.contains("没有匹配的记法"));
-    assert!(after.contains("拒绝  解析失败"));
-    assert!(after.contains("拒绝  本局未开放模式"));
-    check(after, "A#1  normal", |t| (1.0 + t, 2.0 + t));
+    check(&output, "1  velocity", |t| (0.0 - t, t * k as f64));
+    check(&output, "2  map", |t| (t * k as f64 + t * t, 0.0));
+    assert!(output.contains("没有匹配的记法"));
+    assert!(output.contains("未知记法「alias」"));
+    check(&output, "3  normal", |t| (t, t));
 }
 
 #[test]
 fn malformed_requests_do_not_change_origin_or_consume_ids() {
     let input = r#"{"type":"submit","mode":"normal","expression":"x"}
-{"type":"join","room":"A"}
-{"type":"submit","mode":"normal","expression":"x","origin":[0,0]}
+{"type":"join","room":"Local Room"}
+{"type":"submit","mode":"normal","expression":"x","origin":[9,7]}
 {"type":"submit","mode":"normal","expression":"x","parser":"complex"}
+{"type":"submit","mode":"graph","expression":"x"}
+{"type":"join","room":"missing"}
 {
 {"type":"submit","mode":"normal","expression":"x"}
+{"type":"join","room":"Local Room"}
+{"type":"submit","mode":"map","expression":"z"}
 "#;
-    let mut bytes = vec![];
-    gwu_roomserver::serve(input.as_bytes(), &mut bytes, "[]").unwrap();
-    let mut stream = bytes.as_slice();
-    let mut next = || receive::<Reply>(&mut stream).unwrap();
-    assert!(matches!(next(), Some(Reply::Rejected { reason }) if reason.contains("请先加入")));
-    assert!(matches!(next(), Some(Reply::Joined { .. })));
-    for _ in 0..3 {
-        assert!(matches!(next(), Some(Reply::Rejected { .. })));
+    let mut responses = replies(input);
+    assert!(
+        matches!(responses.next(), Some(Reply::Rejected { reason }) if reason.contains("请先加入"))
+    );
+    assert!(matches!(responses.next(), Some(Reply::Joined { .. })));
+    for _ in 0..5 {
+        assert!(matches!(responses.next(), Some(Reply::Rejected { .. })));
     }
-    let Some(Reply::Shot { id: 1, events, .. }) = next() else {
+    let Some(Reply::Shot { id: 1, events, .. }) = responses.next() else {
         panic!("有效请求失败")
     };
     assert_eq!(
         events.first(),
-        Some(&gwu_protocol::Event::Point {
+        Some(&Event::Point {
             t: 0.0,
-            x: 1.0,
-            y: 2.0
+            x: 0.0,
+            y: 0.0
         })
     );
-    assert!(next().is_none());
+    assert!(matches!(responses.next(), Some(Reply::Joined { .. })));
+    assert!(matches!(responses.next(), Some(Reply::Shot { id: 2, mode, .. }) if mode == "map"));
+    assert!(responses.next().is_none());
 }

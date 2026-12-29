@@ -4,8 +4,6 @@ use gwu_complex_fields::{Unary, parse};
 use gwu_framework::{Function, Symbol};
 use serde::Deserialize;
 
-pub(crate) const EXAMPLE: &str = include_str!("../packs/example.json");
-
 // 只接受具名字段的对象，避免普通结构体也接受按字段顺序排列的数组。
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -68,6 +66,8 @@ pub(crate) fn load(json: &str) -> Result<Vec<Function<Unary>>, String> {
 mod tests {
     use super::*;
     use gwu_complex_fields::Complex64;
+
+    const EXAMPLE: &str = include_str!("../../../examples/double.json");
 
     #[test]
     fn aliases_share_the_declared_body_and_description() {

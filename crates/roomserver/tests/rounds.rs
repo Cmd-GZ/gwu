@@ -1,22 +1,92 @@
 use std::rc::Rc;
 
-use gwu_complex_fields::{Complex64, STEPS, Stop, Trajectory};
-use gwu_framework::{Function, Receipt, Ruleset, SubmitError, Symbol};
-use gwu_roomserver::{LocalRoom, both_fields, complex_core, complex_defaults, modules};
+use gwu_complex_fields::{Complex64, STEPS, Stop};
+use gwu_framework::{Core, Defaults, Function, Mode, Receipt, Ruleset, SubmitError, Symbol};
+use gwu_roomserver::{LocalRoom, Output, local_modules, modules};
 
-fn check_line(shot: Receipt<Trajectory>, id: u64, start: Complex64, slope: Complex64) {
+fn complex_core() -> Core {
+    Core {
+        id: "fields".into(),
+        modes: vec![
+            Mode::new("map", "复数位移场", "anchor"),
+            Mode::new("velocity", "复数速度场", "rk4"),
+        ],
+    }
+}
+
+fn complex_defaults() -> Defaults {
+    Defaults {
+        parser: Some("complex".into()),
+        packs: vec![],
+    }
+}
+
+fn both_fields() -> Ruleset {
+    Ruleset::only(&["map", "velocity"])
+}
+
+fn check_path(shot: Receipt<Output>, id: u64, expected: impl Fn(f64) -> Complex64) {
     assert_eq!(shot.id, id);
-    assert_eq!(shot.result.stop, Stop::ParameterLimit);
-    assert_eq!(shot.result.samples.len(), STEPS + 1);
-    for (n, sample) in shot.result.samples.iter().enumerate() {
+    let path = shot.result.path;
+    assert_eq!(path.stop, Stop::ParameterLimit);
+    assert_eq!(path.samples.len(), STEPS + 1);
+    for (n, sample) in path.samples.iter().enumerate() {
         let t = n as f64 / STEPS as f64;
         assert_eq!(sample.t, t);
-        assert_eq!(sample.position, start + t * slope);
+        assert_eq!(sample.position, expected(t));
     }
 }
 
 fn modes<'a>(room: &'a LocalRoom<'_>) -> Vec<&'a str> {
     room.modes().map(|mode| mode.id).collect()
+}
+
+// 原双房间实验只在这里显式装配两个实例，保留四条解析解作为基准。
+#[test]
+fn two_instances_isolate_modes_origins_and_function_packs() {
+    let modules = local_modules(include_str!("../../../examples/double.json")).unwrap();
+    let mut a = modules
+        .open(
+            &Core {
+                id: "classic".into(),
+                modes: vec![Mode::new("normal", "普通实函数", "graph")],
+            },
+            &Defaults {
+                parser: Some("real".into()),
+                packs: vec![],
+            },
+            &Ruleset::only(&["normal"]),
+            Complex64::new(1.0, 2.0),
+        )
+        .unwrap();
+    let mut b = modules
+        .open(
+            &complex_core(),
+            &Defaults {
+                packs: vec!["local".into()],
+                ..complex_defaults()
+            },
+            &both_fields(),
+            Complex64::ZERO,
+        )
+        .unwrap();
+    assert_eq!(modes(&a), ["normal"]);
+    assert_eq!(modes(&b), ["map", "velocity"]);
+    check_path(a.submit("normal", "x^2").unwrap(), 1, |t| {
+        Complex64::new(1.0 + t, 2.0 + 2.0 * t + t * t)
+    });
+    check_path(b.submit("map", "i").unwrap(), 1, |_| Complex64::ZERO);
+    check_path(b.submit("velocity", "i").unwrap(), 2, |t| Complex64::I * t);
+    check_path(b.submit("velocity", "twice(i)").unwrap(), 3, |t| {
+        Complex64::I * (2.0 * t)
+    });
+    assert!(matches!(
+        a.submit("normal", "twice(x)"),
+        Err(SubmitError::Parse(_))
+    ));
+    check_path(a.submit("normal", "x").unwrap(), 2, |t| {
+        Complex64::new(1.0 + t, 2.0 + t)
+    });
 }
 
 #[test]
@@ -31,7 +101,9 @@ fn same_core_independent_rules_origins_and_operation_ids() {
         .open(&core, &defaults, &both, Complex64::ZERO)
         .unwrap();
     assert_eq!(modes(&first), ["map", "velocity"]);
-    check_line(first.submit("velocity", "i").unwrap(), 1, a, Complex64::I);
+    check_path(first.submit("velocity", "i").unwrap(), 1, |t| {
+        a + Complex64::I * t
+    });
 
     first.start_round(&Ruleset::only(&["map"])).unwrap();
     assert_eq!(modes(&first), ["map"]);
@@ -45,15 +117,12 @@ fn same_core_independent_rules_origins_and_operation_ids() {
             );
         }
     }
-    check_line(first.submit("map", "i").unwrap(), 2, a, Complex64::ZERO);
-    check_line(
-        second.submit("velocity", "i").unwrap(),
-        1,
-        Complex64::ZERO,
-        Complex64::I,
-    );
+    check_path(first.submit("map", "i").unwrap(), 2, |_| a);
+    check_path(second.submit("velocity", "i").unwrap(), 1, |t| {
+        Complex64::I * t
+    });
     first.start_round(&both).unwrap();
-    check_line(first.submit("velocity", "1").unwrap(), 3, a, Complex64::ONE);
+    check_path(first.submit("velocity", "1").unwrap(), 3, |t| a + t);
 }
 
 #[test]
@@ -84,12 +153,9 @@ fn failed_round_change_cannot_partially_replace_the_current_rules() {
         room.submit("map", "i"),
         Err(SubmitError::Unavailable(_))
     ));
-    check_line(
-        room.submit("velocity", "i").unwrap(),
-        1,
-        Complex64::ZERO,
-        Complex64::I,
-    );
+    check_path(room.submit("velocity", "i").unwrap(), 1, |t| {
+        Complex64::I * t
+    });
 }
 
 #[test]
@@ -141,17 +207,11 @@ fn function_and_spelling_filters_apply_to_both_hints_and_execution() {
         assert!(second.submit(mode, &text).is_ok());
     }
     assert!(offers(&first, "map", "conj"));
-    check_line(
-        first.submit("map", "conj(i*z)").unwrap(),
-        1,
-        Complex64::ZERO,
-        -Complex64::I,
-    );
+    check_path(first.submit("map", "conj(i*z)").unwrap(), 1, |t| {
+        -Complex64::I * t
+    });
     first.start_round(&both_fields()).unwrap();
-    check_line(
-        first.submit("velocity", "bar(i)").unwrap(),
-        2,
-        Complex64::ZERO,
-        -Complex64::I,
-    );
+    check_path(first.submit("velocity", "bar(i)").unwrap(), 2, |t| {
+        -Complex64::I * t
+    });
 }

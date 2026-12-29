@@ -11,10 +11,9 @@ var picker := Picker.new()
 var plane := Board.new()
 var frame := Control.new()
 var formula := Formula.new()
-var room_button: Button
+var room_label := Label.new()
 var mode_button: Button
 var grid: Button
-var restart: Button
 var plus: Button
 var minus: Button
 var reset: Button
@@ -32,11 +31,8 @@ var notice_brief := ""
 var wait := Timer.new()
 var logo := TextureRect.new()
 var brand := Label.new()
-var rooms: Array = []
 var modes: Array = []
-var room := ""
 var mode: Dictionary = {}
-var switching := false
 var submitting := false
 var active_shot: Dictionary = {}
 var header := 0.
@@ -65,7 +61,7 @@ func _ready() -> void:
 	get_window().title = "Graphwar Universe"
 	_setup()
 	resized.connect(_layout)
-	_layout()
+	_controls()
 	link.received.connect(_response)
 	link.failed.connect(_failure)
 	var pack := ""
@@ -76,8 +72,6 @@ func _ready() -> void:
 			if pack.is_empty():
 				_failure("无法读取函数包 " + path)
 				return
-	switching = true
-	_controls()
 	link.open(pack)
 
 
@@ -97,15 +91,18 @@ func _setup() -> void:
 	brand.add_theme_font_size_override("font_size", 25)
 	brand.add_theme_color_override("font_color", Ink.TEXT)
 	add_child(brand)
-	room_button = _button("down", "切换房间", _rooms)
+	room_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	room_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	room_label.clip_text = true
+	room_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	room_label.add_theme_color_override("font_color", Ink.SOFT)
+	add_child(room_label)
 	mode_button = _button("down", "切换函数模式", _modes)
 	grid = _button("grid", "切换网格", func():
 		plane.show_grid = grid.button_pressed
 		plane.queue_redraw())
 	grid.toggle_mode = true
 	grid.button_pressed = true
-	restart = Ink.button("重置地图", "恢复初始障碍和目标 (R)", _reset_map)
-	add_child(restart)
 	help = _button("help", "操作说明", _help)
 	frame.clip_contents = true
 	add_child(frame)
@@ -212,18 +209,17 @@ func _layout() -> void:
 	logo.visible = w >= 472
 	_place(logo, x+pad, y+(bar-36)/2, 36, 36)
 	_place(brand, x+pad+(44 if logo.visible else 0), y+(bar-40)/2, 46 if compact else 63, 40)
-	var middle := x+w*0.5
-	if w < 620:
-		middle = x + (w - 94 + (44 if logo.visible else 0) + (45 if compact else 61)) / 2
 	var cy := y+(bar-44)*0.5
-	for button in [room_button,mode_button]:
-		button.add_theme_font_size_override("font_size", 13 if compact else 15)
-	_place(room_button, middle-(86 if compact else 110), cy, 72 if compact else 92, 44)
-	_place(mode_button, middle-(1 if compact else 4), cy, 88 if compact else 114, 44)
-	restart.visible = w >= 720 and _can_reset()
-	_place(restart, x+w-pad-192, cy, 94, 44)
 	_place(grid, x+w-pad-90, cy, 44, 44)
 	_place(help, x+w-pad-42, cy, 44, 44)
+	room_label.add_theme_font_size_override("font_size", 12 if compact else 15)
+	mode_button.add_theme_font_size_override("font_size", 13 if compact else 15)
+	var left := brand.get_rect().end.x + 4
+	var right := grid.position.x - 4
+	var mode_width := 88. if compact else 114.
+	var middle := minf(x+w*0.5, right-mode_width)
+	_place(room_label, left, cy, middle-left-6, 44)
+	_place(mode_button, middle, cy, mode_width, 44)
 	var dock := _layout_editor(pad, small, short)
 	var notice_height := _layout_notice(x+pad, dock, w-2*pad)
 	formula.visible = not short or (stacked and h >= 420)
@@ -234,7 +230,7 @@ func _layout() -> void:
 	var bounded := not plane.world.is_empty()
 	var reserve := notice_height + (2 if short else 12)
 	var inset := 49. if small else 58.
-	# 键盘弹出后，按钮放到侧面有时能为地图留出更多空间。
+	# 键盘弹出后，按钮放到侧面有时能为画布留出更多空间。
 	var under := w < 720 and not short
 	if stacked and bounded and dock-top-reserve-50 < (w-2*pad-inset*2)/aspect:
 		under = false
@@ -300,8 +296,6 @@ func _layout_editor(pad: float, small: bool, short: bool) -> float:
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO,size), Ink.PAPER)
 	draw_line(Vector2(safe.position.x,header),Vector2(safe.end.x,header), Ink.HAIRLINE)
-	var divider_x := room_button.position.x + room_button.size.x + 8.
-	draw_line(Vector2(divider_x,room_button.position.y+14), Vector2(divider_x,room_button.position.y+30), Ink.HAIRLINE)
 	draw_line(Vector2(editor_rect.position.x,editor_rect.end.y), editor_rect.end,
 			Ink.BLUE if editor.has_focus() else Color("56636a"), 2.0 if editor.has_focus() else 1.0)
 	if not stacked:
@@ -310,14 +304,16 @@ func _draw() -> void:
 
 
 func _controls() -> void:
-	room_button.disabled = switching or submitting or rooms.is_empty()
-	mode_button.disabled = switching or submitting or modes.size() < 2
-	restart.disabled = switching or submitting
-	book.disabled = switching or submitting or mode.is_empty()
-	keyboard.disabled = book.disabled
+	var blocked := submitting or mode.is_empty()
+	editor.editable = not mode.is_empty()
+	mode_button.disabled = submitting or modes.size() < 2
+	book.disabled = blocked
+	keyboard.disabled = blocked
 	for button in symbols.get_children():
-		button.disabled = book.disabled
-	fire.disabled = switching or submitting or mode.is_empty() or editor.text.strip_edges().is_empty()
+		button.disabled = blocked
+	var blank := editor.text.strip_edges().is_empty()
+	fire.disabled = blocked or blank
+	fire.tooltip_text = "请先输入表达式" if blank else "发射"
 	replay.visible = _can_replay()
 	_layout()
 
@@ -354,40 +350,23 @@ func _notice_input(event: InputEvent) -> void:
 
 func _failure(reason: String) -> void:
 	wait.stop()
+	submitting = false
+	modes = []
+	mode = {}
+	active_shot = {}
+	plane.show_path([], false)
 	_message(reason, Ink.RED)
-	switching = true
 	_controls()
-
-
-func _join(name_of_room: String) -> void:
-	switching = true
-	wait.stop()
-	_controls()
-	link.send({"type":"join","room":name_of_room})
-
-
-func _can_reset() -> bool:
-	return mode.get("plot", {}).get("can_reset", false)
-
-
-func _reset_map() -> void:
-	if not _can_reset() or switching or submitting:
-		return
-	switching = true
-	wait.stop()
-	_controls()
-	link.send({"type":"reset"})
 
 
 func _select(index: int) -> void:
-	wait.stop()
+	if not mode.is_empty() and modes[index].id == mode.id:
+		return
 	mode = modes[index]
 	_shortcuts()
 	mode_button.text = mode.title + ("     " if modes.size() > 1 else "")
-	var plot: Dictionary = mode.get("plot", {})
-	plane.configure(plot)
-	var examples: Array = plot.get("examples", [])
-	_set_expression("" if examples.is_empty() else examples[0])
+	plane.configure(mode.get("plot", {}))
+	_set_expression("")
 
 
 func _shortcuts() -> void:
@@ -411,29 +390,31 @@ func _set_expression(text: String) -> void:
 	editor.deselect()
 	editor.text = text
 	editor.caret_column = text.length()
-	_edited(text)
-	wait.stop()
-	_preview()
+	_edited(text, true)
 
 
-func _edited(text: String) -> void:
+func _edited(text: String, immediate := false) -> void:
 	active_shot = {}
 	wait.stop()
-	plane.show_path([], "", true)
+	plane.show_path([], false)
 	formula.display(mode.get("plot", {}).get("notation", ""), text)
 	_message("")
 	_controls()
-	if not text.strip_edges().is_empty() and not switching and not submitting:
+	if fire.disabled:
+		return
+	if immediate:
+		_preview()
+	else:
 		wait.start()
 
 
 func _preview() -> void:
-	if not switching and not submitting and not editor.text.strip_edges().is_empty():
+	if not fire.disabled:
 		link.send({"type":"preview", "mode":mode.id, "expression":editor.text})
 
 
 func _fire() -> void:
-	if fire.disabled or submitting or picker.visible:
+	if fire.disabled or picker.visible:
 		return
 	wait.stop()
 	submitting = true
@@ -445,58 +426,50 @@ func _fire() -> void:
 
 
 func _response(request: Dictionary, reply: Dictionary) -> void:
-	if request.type == "preview" and (switching or submitting or request.mode != mode.id or request.expression != editor.text):
+	if request.type == "preview" and (submitting or mode.is_empty()
+			or request.mode != mode.id or request.expression != editor.text):
 		return
 	if request.type == "submit":
 		submitting = false
 		if request.expression != editor.text:
-			# 异步等待期间输入已变更。跳过旧弹道动画，但接收已生效的命中。
-			if reply.type == "shot":
-				plane.show_path(reply.events, reply.stop, false, reply.get("effects", []))
+			# 提交后又改了输入，只预览新的表达式。
 			_edited(editor.text)
 			return
-	if request.type in ["join", "reset"]:
-		switching = false
 	match reply.type:
 		"rooms":
-			rooms = reply.rooms
-			if rooms.is_empty():
-				_failure("没有可加入的房间")
+			if reply.rooms.size() == 1:
+				link.send({"type":"join", "room":reply.rooms.front()})
 			else:
-				_join(rooms[0])
+				_failure("本地服务应提供一个房间，实际收到 %d 个" % reply.rooms.size())
 		"joined":
-			room = reply.room
-			room_button.text = (room if room.length() > 1 else "房间 " + room) + "    "
+			room_label.text = reply.room
+			room_label.tooltip_text = reply.room
 			modes = reply.modes
 			if modes.is_empty():
 				_failure("房间没有可用模式")
-			elif request.type == "reset":
-				mode = modes[0]
-				plane.configure(mode.plot, true)
-				_set_expression(editor.text)
 			else:
 				_select(0)
 		"rejected":
-			if request.type == "rooms":
+			if request.type in ["rooms", "join"]:
 				_failure(reply.reason)
 			else:
 				_message(reply.reason, Ink.RED)
-		"preview":
+		"preview", "shot":
+			var is_preview: bool = reply.type == "preview"
 			formula.display(mode.get("plot", {}).get("notation", ""), editor.text, reply.get("powers", []))
-			plane.show_path(reply.events, reply.stop, true)
-			if reply.stop != "ParameterLimit":
-				_message(_reason(reply.stop), Ink.RED)
-		"shot":
-			active_shot = reply
-			formula.display(mode.get("plot", {}).get("notation", ""), editor.text, reply.get("powers", []))
-			plane.show_path(reply.events, reply.stop, false, reply.get("effects", []))
-			if not plane.playing:
-				_landed()
+			plane.show_path(reply.events, is_preview)
+			if is_preview:
+				if reply.stop != "ParameterLimit":
+					_message(_reason(reply.stop), Ink.RED)
+			else:
+				active_shot = reply
+				if not plane.playing:
+					_landed()
 	_controls()
 
 
 func _can_replay() -> bool:
-	return (not switching and not submitting and not active_shot.is_empty()
+	return (not submitting and not active_shot.is_empty()
 			and not plane.preview and not plane.segments.is_empty())
 
 
@@ -508,7 +481,6 @@ func _replay() -> void:
 
 func _reason(code: String) -> String:
 	return {
-		"ObstacleHit": "撞到障碍", "OutOfBounds": "飞出边界",
 		"ParameterLimit": "到达参数上限", "NonFinite": "函数值无定义或超出数值范围",
 		"StepMismatch": "采样未达到所需精度，轨迹已截断",
 	}.get(code, code)
@@ -518,12 +490,6 @@ func _landed() -> void:
 	if active_shot.is_empty():
 		return
 	var summary := _reason(active_shot.stop)
-	for effect in active_shot.get("effects", []):
-		if effect.type == "target_hit":
-			var hit := "命中目标    (%.3f, %.3f)    t = %.3f" % [effect.x, effect.y, effect.t]
-			var brief := "命中目标    t = %.3f" % effect.t
-			_message(hit + "    ·    " + summary, Ink.GOLD, brief + "    ·    " + summary)
-			return
 	var events: Array = active_shot.events
 	if not events.is_empty() and events[-1].type == "point":
 		var e: Dictionary = events[-1]
@@ -531,15 +497,6 @@ func _landed() -> void:
 				Ink.SOFT, summary + "    t = %.3f" % e.t)
 		return
 	_message(summary)
-
-
-func _rooms() -> void:
-	picker.begin("本地房间")
-	for id in rooms:
-		picker.choice("房间 " + id if id.length() == 1 else id, _join.bind(id), room == id)
-	if _can_reset():
-		picker.choice("重置地图", _reset_map)
-	picker.present()
 
 
 func _modes() -> void:
@@ -599,8 +556,6 @@ func _help() -> void:
 	picker.note("选中文字后点函数名，可用函数包裹选区。点按缩短的结果或错误提示可查看全文。")
 	if keyboard.visible:
 		picker.note("点键盘按钮打开系统编辑器，点入文字即可使用输入法。长按可选择文字和粘贴。")
-	if _can_reset():
-		picker.note("击中红色目标后弹道仍会继续。撞到灰色障碍会炸开一个洞，下一发可以从洞里穿过。打开房间菜单选「重置地图」可恢复目标和地形。")
 	picker.note("视图", true)
 	picker.note("拖动画布平移，滚轮或双指缩放。按住 X 或 Y 滚动可以只缩放一根轴。用四角按钮重置视图。")
 	picker.present()
@@ -614,8 +569,6 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_fire()
 		KEY_0:
 			plane.home()
-		KEY_R:
-			_reset_map()
 		KEY_G:
 			grid.button_pressed = not grid.button_pressed
 			plane.show_grid = grid.button_pressed

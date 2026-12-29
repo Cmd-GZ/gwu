@@ -15,7 +15,7 @@ pub struct Sample {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stop {
-    /// 已包含所选参数区间的终点。固定网格中为 t = 1，练习场还会按边界裁剪。
+    /// 已包含所选参数区间的终点。固定网格中为 t = 1。
     ParameterLimit,
     /// 初值、映射或积分中间结果出现 NaN 或无穷大。
     NonFinite,

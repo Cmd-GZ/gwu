@@ -19,7 +19,7 @@ func check(ok: bool, explanation: String) -> void:
 func settle() -> void:
 	var limit := Time.get_ticks_msec() + 3000
 	await process_frame
-	while not ui.link.pending.is_empty() or not ui.wait.is_stopped() or ui.submitting or ui.switching:
+	while not ui.link.pending.is_empty() or not ui.wait.is_stopped() or ui.submitting:
 		if Time.get_ticks_msec() > limit:
 			push_error("等待房间响应超时 " + ui.notice.text)
 			quit(1)
@@ -29,56 +29,134 @@ func settle() -> void:
 
 func _run() -> void:
 	ui = SCENE.instantiate()
+	var startup := []
+	var record := func(request, _reply): startup.append(request.type)
+	ui.link.received.connect(record)
 	root.add_child(ui)
 	await settle()
-	check(ui.rooms.has("A") and ui.rooms.has("B") and ui.room == "练习场", "本地房间目录")
-	check(ui.brand.text == "GWU", "左上角显示短名称")
-	check(ui.plane.discs.size() == 6, "两个标记和四个障碍")
-	check(ui.plane.preview and ui.active_shot.is_empty(), "初始示例只预览")
+	ui.link.received.disconnect(record)
+	check(ui.room_label.text == "Local Room" and ui.brand.text == "GWU", "本地房间名称")
+	var ids: Array = ui.modes.map(func(mode): return mode.id)
+	ids.sort()
+	check(ids == ["map", "normal", "velocity"] and ui.mode.id == "normal", "默认普通模式")
+	check(not ui.plane.preview and not startup.has("preview") and not startup.has("submit"), "首次进入不预览、不发射")
+	check(ui.editor.text.is_empty() and ui.fire.disabled and not ui.replay.visible
+			and ui.active_shot.is_empty() and ui.plane.segments.is_empty(), "首次进入输入和画布为空")
+	check(ui.plane.world.is_empty(), "本地房间没有固定边界")
+	await _normal()
+	await _selection_checks()
+	await _errors()
+	await _complex_modes()
+	_segments()
+	await _external_pack()
+	ui.queue_free()
+	await process_frame
+	if failures == 0:
+		print("GWU_SMOKE_OK")
+	quit(0 if failures == 0 else 1)
+
+
+# 检查画布实际采用的完整点列，折返和静止时也按参数顺序核对。
+func _matches(expected: Callable) -> bool:
+	if ui.plane.segments.size() != 1 or ui.plane.segments[0].size() != 129:
+		return false
+	var path: Array = ui.plane.segments[0]
+	for i in path.size():
+		var t := i / 128.0
+		var p: Dictionary = path[i]
+		if not is_equal_approx(p.t, t) or not Vector2(p.x, p.y).is_equal_approx(expected.call(t)):
+			return false
+	return true
+
+
+func _normal() -> void:
+	ui._set_expression("2x^2+3")
+	await settle()
+	var curve := func(t): return Vector2(t, 2*t*t)
+	check(ui.plane.preview and _matches(curve) and ui.active_shot.is_empty(), "隐乘、乘方和起点校正")
 	ui.fire.pressed.emit()
 	await settle()
-	check(ui.active_shot.stop == "OutOfBounds" and ui.active_shot.id == 1, "第一发出界")
-	check(ui.active_shot.effects[0].type == "target_hit" and ui.active_shot.events[-1].x == 25.,
-			"命中目标是途中事件，弹道继续到边界")
+	check(ui.active_shot.id == 1 and ui.active_shot.stop == "ParameterLimit"
+			and not ui.plane.preview and _matches(curve), "第一发与预览一致")
 	var shot: Dictionary = ui.active_shot.duplicate(true)
 	await _view_checks()
+	ui.plane._process(2.2)
+	check(not ui.plane.playing and ui.replay.visible, "发射结束后可重播")
 	ui.replay.pressed.emit()
-	check(ui.active_shot == shot and ui.link.pending.is_empty(), "缩放、旋转窗口和重播都不重新发射")
-	ui.plane._process(1.2)
-	check(_count("target") == 1, "命中前目标仍可见")
-	ui.plane._process(0.1)
-	check(_count("target") == 0 and ui.plane.playing, "命中后目标消失，弹道仍在继续")
-	ui.plane._process(1.0)
-	check("命中目标" in ui.notice.text and "0.791" in ui.notice.text and "飞出边界" in ui.notice.text,
-			"同时显示命中参数和结束原因")
-	var full_hit: String = ui.notice.text
-	ui.size = Vector2(340, 320)
-	await process_frame
-	check("命中目标" in ui.notice.text and "0.791" in ui.notice.text and "飞出边界" in ui.notice.text,
-			"缩小窗口后保留命中参数和结束原因")
-	check(ui.notice.get_line_count() == 1 and ui.notice_full == full_hit, "窄屏命中提示可读，保留完整坐标")
-	ui.size = Vector2(1280, 800)
-	await process_frame
-	check("(" in full_hit and ui.notice.text == full_hit, "放大窗口后恢复完整坐标")
-
-	ui.book.pressed.emit()
-	check(ui.picker.visible and ui.picker.rows.size() >= 2, "示例菜单")
-	ui.picker.rows[1].pressed.emit()
+	check(ui.plane.playing and ui.active_shot == shot and ui.link.pending.is_empty(), "调整视图与重播不重新发射")
+	ui.plane._process(2.2)
+	check(not ui.plane.playing and "1.000" in ui.notice_full and "2.000" in ui.notice_full, "显示终点")
+	ui.editor.text_submitted.emit(ui.editor.text)
 	await settle()
-	check(ui.editor.text == "0.25*x" and ui.plane.preview, "替换表达式")
+	check(ui.active_shot.id == 2, "回车发射，重播不占编号")
+	# 旧提交、旧预览都不得覆盖后来输入的内容。
 	ui._fire()
+	ui._set_expression("3x")
 	await settle()
-	check(ui.active_shot.stop == "ObstacleHit" and ui.active_shot.id == 2, "重播不占编号")
-	await _terrain_checks()
-	await _selection_checks()
+	check(ui.active_shot.is_empty() and ui.plane.preview and _matches(func(t): return Vector2(t, 3*t)),
+			"提交后立即改字，只显示新预览")
+	ui._set_expression("sin(")
+	ui._set_expression("")
+	await settle()
+	check(ui.notice.text.is_empty() and ui.plane.segments.is_empty(), "清空后忽略过期预览错误")
+	ui._set_expression("　2^3^2 x")
+	await settle()
+	check(ui.formula.levels == PackedInt32Array([0,0,-1,1,-1,2,0,0])
+			and _matches(func(t): return Vector2(t, 512*t)), "右结合指数保留空白下标，视图外继续采样")
+	ui._set_expression("(2^3)^2")
+	await settle()
+	check(ui.formula.levels == PackedInt32Array([0,0,-1,1,0,-1,1]), "显式括号改为两个并列上标")
+	ui._set_expression("x^2^2^2")
+	await settle()
+	check(ui.formula.levels.is_empty() and ui.formula.expression == "x^2^2^2", "三级上标回退为原文")
+
+
+func _button(buttons: Array, caption: String) -> Button:
+	for button in buttons:
+		if button.text.strip_edges() == caption or button.tooltip_text.begins_with(caption + " "):
+			return button
+	check(false, "找不到按钮 " + caption)
+	return null
+
+
+func _selection_checks() -> void:
+	ui.size = Vector2(390, 844)
+	var example: String = ui.mode.plot.examples.front()
+	ui.book.pressed.emit()
+	_button(ui.picker.rows, example).pressed.emit()
+	await settle()
+	check(ui.editor.text == example and ui.plane.preview, "手选示例后替换输入并预览")
 	ui._set_expression("")
 	check(ui.symbols.visible and ui.fire.disabled, "竖屏空输入栏与常用符号键")
-	for key in [0, 1, 6, 0]:
-		ui.symbols.get_child(key).pressed.emit()
+	for text in ["x", "+", "( )", "x"]:
+		_button(ui.symbols.get_children(), text).pressed.emit()
 	await settle()
-	check(ui.editor.text == "x+sin(x)" and ui.formula.expression == ui.editor.text,
+	check(ui.editor.text == "x+(x)" and ui.formula.expression == ui.editor.text,
 			"连续点按符号会配对括号，同步更新公式")
 	check(not ui.fire.disabled and not ui.plane.segments.is_empty(), "从空框插入后能预览和发射")
+	ui._set_expression("2+x+3")
+	ui.editor.grab_focus()
+	ui.editor.edit()
+	ui.editor.select(2, 3)
+	ui.book.grab_focus()
+	ui.book.pressed.emit()
+	var row := _button(ui.picker.rows, "sin(x)")
+	row.grab_focus()
+	await process_frame
+	check(row.has_focus() and ui.editor.get_selected_text() == "x", "切换到词表后保留原选区")
+	row.pressed.emit()
+	await settle()
+	check(ui.editor.text == "2+sin(x)+3" and ui.formula.expression == ui.editor.text,
+			"用词表函数包裹中间选区并刷新")
+	ui.editor.select(6, 7)
+	var shortcut := _button(ui.symbols.get_children(), "( )")
+	shortcut.grab_focus()
+	shortcut.pressed.emit()
+	await settle()
+	check(ui.editor.text == "2+sin((x))+3", "快捷键抢焦点后仍能包裹选区")
+
+
+func _errors() -> void:
 	ui._set_expression("sin(")
 	await settle()
 	check("解析失败" in ui.notice.text and ui.plane.segments.is_empty(), "错误后清除旧轨迹")
@@ -93,7 +171,8 @@ func _run() -> void:
 	click.button_index = MOUSE_BUTTON_LEFT
 	click.pressed = true
 	ui.notice.gui_input.emit(click)
-	check(ui.picker.visible and ui.picker.list.get_child(0).get_child(0).text == ui.notice_full,
+	var labels: Array = ui.picker.list.find_children("*", "Label", true, false)
+	check(ui.picker.visible and labels.any(func(label): return label.text == ui.notice_full),
 			"点按错误提示可阅读完整原文")
 	ui.picker.dismiss()
 	ui._set_expression("(-1)^.5")
@@ -102,125 +181,32 @@ func _run() -> void:
 	check(ui.active_shot.stop == "NonFinite" and not ui.plane.playing, "空轨迹结束")
 	ui._replay()
 	check(not ui.replay.visible and "无定义" in ui.notice.text and ui.link.pending.is_empty(),
-			"空轨迹没有重播按钮，重播请求不会清掉错误")
-	await _other_rooms()
-	_segments()
-	await _external_pack()
-	ui.queue_free()
-	await process_frame
-	if failures == 0:
-		print("GWU_SMOKE_OK")
-	quit(0 if failures == 0 else 1)
-
-
-func _count(kind: String) -> int:
-	return ui.plane.discs.filter(func(d): return d.kind == kind).size()
-
-
-func _selection_checks() -> void:
-	ui._set_expression("2+x+3")
-	ui.editor.grab_focus()
-	ui.editor.edit()
-	ui.editor.select(2, 3)
-	ui.book.grab_focus()
-	ui.book.pressed.emit()
-	var row: Button = ui.picker.rows.filter(func(item): return item.tooltip_text.begins_with("sin("))[0]
-	row.grab_focus()
-	await process_frame
-	check(row.has_focus() and ui.editor.get_selected_text() == "x", "切换到词表后保留原选区")
-	row.pressed.emit()
-	await settle()
-	check(ui.editor.text == "2+sin(x)+3" and ui.formula.expression == ui.editor.text,
-			"用词表函数包裹中间选区并刷新")
-	ui.size = Vector2(390, 844)
-	ui.editor.select(6, 7)
-	var shortcut: Button = ui.symbols.get_child(6)
-	shortcut.grab_focus()
-	shortcut.pressed.emit()
-	await settle()
-	check(ui.editor.text == "2+sin(sin(x))+3", "快捷键抢焦点后仍能包裹选区")
-
-
-func _terrain_checks() -> void:
-	var first: float = ui.active_shot.events[-1].x
-	ui.plane._process(2.2)
-	check(_count("hole") == 1 and _count("target") == 0, "首次撞击产生一个弹坑，目标不复活")
-	ui._replay()
-	check(_count("hole") == 0 and _count("target") == 0, "重播从本发之前的状态开始")
-	ui.plane._process(2.2)
-	check(_count("hole") == 1 and ui.link.pending.is_empty(), "重播不会重复挖洞")
-	ui._fire()
-	await settle()
-	check(ui.active_shot.id == 3 and ui.active_shot.events[-1].x > first+1., "同一条直线穿过旧弹坑")
-	ui._set_expression("(1+(2.718281828)^(-99(x-1.5)))^(-1)")
-	await settle()
-	check(_count("hole") == 2, "中止动画不吞掉房间已经结算的弹坑")
-	check(ui.notice.text.is_empty() and ui.plane.segments[0][-1].y == -2.5, "嵌套指数预览完整")
-	check(ui.formula.levels.count(-1) == 2 and ui.formula.levels[-2] == 1,
-			"两处乘方按房间给出的区间显示上标")
-	ui._fire()
-	ui._set_expression("2x")
-	await settle()
-	check(_count("hole") == 3 and ui.plane.preview, "提交回包前改字仍接收场景变化")
-	ui.plane.zoom_at(ui.plane.size / 2.0, 1.5)
-	ui.reset.pressed.emit()
-	check(_count("hole") == 3, "镜头复位不重置地图")
-	ui.plane.zoom_at(ui.plane.size / 2.0, 1.5)
-	ui.room_button.pressed.emit()
-	ui.picker.rows[-1].pressed.emit()
-	await settle()
-	check(_count("hole") == 0 and _count("target") == 1, "房间菜单恢复初始地图")
-	check(ui.editor.text == "2x" and ui.plane.camera.magnification.x == 1.5, "重置地图保留镜头和输入")
-	ui._set_expression("　2^3^2 x")
-	await settle()
-	check(ui.formula.levels == PackedInt32Array([0,0,-1,1,-1,2,0,0]),
-			"右结合指数嵌套两层，保留原文空白下标")
-	ui._set_expression("(2^3)^2")
-	await settle()
-	check(ui.formula.levels == PackedInt32Array([0,0,-1,1,0,-1,1]), "显式括号改为两个并列上标")
-	ui._set_expression("x^2^2^2")
-	await settle()
-	check(ui.formula.levels.is_empty() and ui.formula.expression == "x^2^2^2", "三级上标回退为原文")
-	ui.plane.home()
+			"空轨迹不能重播，重播请求不清除错误")
 
 
 func _view_checks() -> void:
-	# 无窗口模式下初始尺寸可能恰好是 340×320。先固定一个不同的起点。
 	ui.size = Vector2(1280, 800)
 	await process_frame
 	var plane = ui.plane
 	var camera = plane.camera
-	check(plane.world == [-25., 25., -15., 15.], "房间明确提供世界边界")
-	var world: Rect2 = plane.map_rect()
-	check(world.position.is_equal_approx(camera.project(-25, 15)), "地图左上角")
-	check(world.end.is_equal_approx(camera.project(25, -15)), "地图右下角")
-	plane.zoom_at(plane.size / 2, 0.5)
-	check(plane.map_rect().size.is_equal_approx(world.size / 2), "边界随地图同比例缩放")
-	camera.pan(Vector2(20, -8))
-	check(plane.map_rect().get_center().is_equal_approx(world.get_center() + Vector2(20, -8)),
-			"平移保持边界与障碍的相对位置")
-	plane.home()
 	var before: Vector2 = camera.scale
-	var focus: Vector2 = camera.project(1.5, -2.)
+	var center: Vector2 = camera.project(0, 0)
+	var focus: Vector2 = camera.project(0.75, 0.25)
 	plane.zoom_at(focus, 1.4, Vector2.RIGHT)
 	check(camera.scale.x > before.x and camera.scale.y == before.y, "仅缩放横轴")
-	check(plane.map_rect().size.is_equal_approx(world.size * Vector2(1.4, 1)), "单轴缩放边界")
-	check(camera.project(1.5, -2.).distance_to(focus) < 0.001, "缩放焦点不漂移")
+	check(camera.project(0.75, 0.25).distance_to(focus) < 0.001, "缩放焦点不漂移")
 	plane.home()
-	var center := Vector2(180, 110)
 	for i in 2:
 		var tap := InputEventScreenTouch.new()
 		tap.index = i
 		tap.pressed = true
-		tap.position = center + Vector2(80*i, 0)
+		tap.position = Vector2(180 + 80*i, 110)
 		plane._gui_input(tap)
 	var drag := InputEventScreenDrag.new()
 	drag.index = 1
-	drag.position = center + Vector2(160, 0)
+	drag.position = Vector2(340, 110)
 	plane._gui_input(drag)
-	check(camera.scale.is_equal_approx(before * 2), "双指间距翻倍")
-	check(plane.fingers.size() == 2, "缩放时保留两个触点")
-	plane.home()
+	check(camera.scale.is_equal_approx(before * 2) and plane.fingers.size() == 2, "双指间距翻倍")
 	var had_keyboard: bool = ui.keyboard.visible
 	ui.keyboard.visible = true
 	for resolution in [Vector2i(340,320), Vector2i(360,640), Vector2i(390,844),
@@ -229,54 +215,61 @@ func _view_checks() -> void:
 		ui.size = resolution
 		await process_frame
 		check(ui.size == Vector2(resolution), "实际窗口尺寸 " + str(resolution))
-		check(Rect2(Vector2.ZERO, plane.size).encloses(plane.map_rect().grow(1)),
-				str(resolution) + " 默认视图完整显示四条边界")
-		for node in [ui.frame, ui.editor, ui.fire, ui.help, ui.room_button, ui.mode_button, ui.keyboard]:
+		for node in [ui.frame, ui.editor, ui.fire, ui.help, ui.room_label, ui.mode_button, ui.keyboard]:
 			check(ui.safe.encloses(node.get_rect()), str(resolution) + " 控件越界 " + str(node))
 		check(not ui.editor.get_rect().intersects(ui.fire.get_rect()), "输入框与发射键不能重叠")
 		if resolution.x == 390:
 			check(ui.editor.size.x >= 350, "软键盘挤占高度时保留整行输入")
 			check(ui.formula.visible == (resolution.y >= 420), "公式根据剩余高度独立显示")
 			check(ui.symbols.visible == (resolution.y >= 480), "剩余空间足够时保留符号行")
-			check(ui.frame.size.y >= 135 and ui.reset.visible, "编辑时仍能查看和复位地图")
+			check(ui.frame.size.y >= 135 and ui.reset.visible, "编辑时仍能查看和复位视图")
 		check(plane.fingers.is_empty(), "改变尺寸后释放触点")
 	ui.keyboard.visible = had_keyboard
 	ui._layout()
 	ui.reset.pressed.emit()
-	check(camera.magnification == Vector2.ONE and camera.center_x == 0, "重置视图")
+	check(camera.magnification == Vector2.ONE and camera.project(0, 0).is_equal_approx(center), "重置视图")
+	var key := InputEventKey.new()
+	key.pressed = true
+	key.keycode = KEY_G
+	var initial_grid: bool = plane.show_grid
+	ui._unhandled_key_input(key)
+	check(plane.show_grid != initial_grid and ui.grid.button_pressed == plane.show_grid, "G 键切换网格")
+	ui._unhandled_key_input(key)
 
 
-func _other_rooms() -> void:
-	# 在尚有旧预览排队时切换到另一个 normal 模式。
-	ui._set_expression("0.25*x")
-	ui.room_button.pressed.emit()
-	ui.picker.rows[1].pressed.emit()
+func _switch(id: String) -> void:
+	ui.mode_button.pressed.emit()
+	for mode in ui.modes:
+		if mode.id == id:
+			_button(ui.picker.rows, mode.title).pressed.emit()
+			break
 	await settle()
-	check(ui.room == "A" and ui.plane.discs.is_empty() and ui.plane.world.is_empty(),
-			"切换房间后清除练习场几何和边界")
-	ui._fire()
+	check(ui.mode.id == id and ui.editor.text.is_empty() and ui.fire.disabled and not ui.plane.preview
+			and ui.plane.segments.is_empty() and ui.active_shot.is_empty(), "切换到空白模式 " + id)
+
+
+func _complex_modes() -> void:
+	ui._set_expression("x+1")
+	await _switch("map")
+	ui._set_expression("4*z*(z-1)+i*z")
 	await settle()
-	var end: Dictionary = ui.active_shot.events[-1]
-	check(end.x == 2 and end.y == 5 and ui.active_shot.id == 1, "普通模式的起点校正")
-	ui._join("B")
-	await settle()
-	var path: Array = ui.plane.segments[0]
-	check(path[0].x > path[64].x and path[-1].x > path[64].x, "按参数顺序保留折返")
+	check(ui.plane.preview and _matches(func(t): return Vector2(4*t*(t-1), t)), "位移场按采样顺序折返")
 	ui._set_expression("i")
 	ui._fire()
 	await settle()
-	check(ui.active_shot.events.size() == 129 and ui.active_shot.events[-1].y == 0, "静止轨迹")
+	check(_matches(func(_t): return Vector2.ZERO), "常量映射静止在原点")
 	ui.plane._process(2.2)
 	check(not ui.plane.playing, "静止点能结束动画")
-	ui.mode_button.pressed.emit()
-	ui.picker.rows[1].pressed.emit()
+	await _switch("velocity")
+	check(not ui.mode.symbols.any(func(s): return s.text == "twice"), "默认不加载示例函数包")
+	ui._set_expression("2i")
 	await settle()
-	for expression in ["i", "twice(i)"]:
-		ui._set_expression(expression)
-		ui._fire()
-		await settle()
-		end = ui.active_shot.events[-1]
-		check(end.x == 0 and end.y == (1 if expression == "i" else 2), "速度场 " + expression)
+	check("解析失败" in ui.notice.text and ui.plane.segments.is_empty(), "复数模式需要显式乘号")
+	ui._set_expression("2*i")
+	ui._fire()
+	await settle()
+	check(ui.active_shot.mode == "velocity" and _matches(func(t): return Vector2(0, 2*t)), "常量速度场")
+	await _switch("normal")
 
 
 func _segments() -> void:
@@ -284,9 +277,9 @@ func _segments() -> void:
 	var a := {"type":"point", "t":0., "x":3., "y":1.}
 	var b := {"type":"point", "t":0.2, "x":-2., "y":2.}
 	var c := {"type":"point", "t":1., "x":1., "y":3.}
-	ui.plane.show_path([gap, a, b, gap, gap, c, gap], "ParameterLimit", false)
+	ui.plane.show_path([gap, a, b, gap, gap, c, gap], false)
 	check(ui.plane.segments == [[a, b], [c]], "断点两侧不相连")
-	ui.plane.show_path([gap], "NonFinite", false)
+	ui.plane.show_path([gap], false)
 	check(ui.plane.segments.is_empty() and not ui.plane.playing, "纯断点没有弹头")
 
 
@@ -294,15 +287,23 @@ func _external_pack() -> void:
 	var connection = ClassDB.instantiate("GwuLocal")
 	var bundle := [{"id":"test", "names":["test_gwu"], "expression":"3*z", "description":"测试函数"}]
 	check(connection.open(JSON.stringify(bundle)) == "", "创建独立桥接会话")
-	for req in [{"type":"join","room":"B"}, {"type":"submit","mode":"velocity","expression":"test_gwu(i)"}]:
+	for req in [{"type":"rooms"}, {"type":"join","room":"Local Room"},
+			{"type":"submit","mode":"velocity","expression":"test_gwu(i)"}]:
 		check(connection.request(JSON.stringify(req)), "桥接请求 " + req.type)
 		var reply: String = connection.poll()
-		while reply.is_empty():
+		var limit := Time.get_ticks_msec() + 3000
+		while reply.is_empty() and Time.get_ticks_msec() < limit:
 			await process_frame
 			reply = connection.poll()
+		if reply.is_empty():
+			check(false, "桥接响应超时 " + req.type)
+			break
 		var parsed = JSON.parse_string(reply)
-		if req.type == "join":
-			check("test_gwu" in reply and not "twice" in reply, "自定义函数已出现在房间词表")
-		else:
-			check(parsed.events[-1].y == 3., "新函数无需重编客户端")
+		match req.type:
+			"rooms":
+				check(parsed.rooms == ["Local Room"], "目录仅有一个本地房间")
+			"join":
+				check("test_gwu" in reply and not "twice" in reply, "显式加载函数包")
+			"submit":
+				check(parsed.type == "shot" and parsed.events[-1].y == 3., "新函数无需重编客户端")
 	connection.close()

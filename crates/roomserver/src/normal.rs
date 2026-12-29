@@ -10,47 +10,38 @@ use value::Value;
 
 const MAX_BYTES: usize = 256;
 
-pub(crate) fn register<O: 'static>(
-    modules: &mut crate::Modules<O>,
-    output: fn(Trajectory, Vec<PowerSpan>) -> O,
-) -> Result<(), String> {
+pub(crate) fn register(modules: &mut crate::Modules) -> Result<(), String> {
     let grammar = Grammar {
         symbols: vec![
             Symbol::new("x", "x", "实数自变量"),
             Symbol::new("+", "a+b", "相加"),
             Symbol::new("-", "-a 或 a-b", "取负或相减"),
-            Symbol::new("*", "a*b", "显式相乘"),
+            Symbol::new("*", "a*b", "相乘，可简写为 2x 或 2(x+1)"),
+            Symbol::new("/", "a/b", "相除，与乘法同级，从左往右计算"),
             Symbol::new("^", "a^b", "乘方，右结合，优先于取负"),
             Symbol::new("(", "(a)", "圆括号分组"),
+            Symbol::new("sin", "sin(x)", "正弦，参数单位为弧度"),
+            Symbol::new("cos", "cos(x)", "余弦，参数单位为弧度"),
+            Symbol::new("exp", "exp(x)", "自然指数函数，与 e^x 等价"),
+            Symbol::new("e", "e", "自然常数，可输入 e^x"),
+            Symbol::new("pi", "pi", "圆周率"),
         ],
         valid_function_name: |_| false,
     };
-    modules.register_parser("real", grammar.clone(), |text, _| {
-        parse_with_spans(text, false)
-    })?;
-    modules.register_evaluator("graph", move |a, parsed: Parsed| {
-        Ok(output(parsed.expression.graph(*a), parsed.powers))
-    })?;
-    // 练习场有单独的语法与取样范围，不扩展 A 房间的词表。
-    let mut practice = grammar;
-    for symbol in &mut practice.symbols {
-        if symbol.text == "*" {
-            *symbol = Symbol::new("*", "a*b", "相乘，可简写为 2x 或 2(x+1)");
-        }
-    }
-    practice.symbols.extend([
-        Symbol::new("sin", "sin(x)", "正弦，参数单位为弧度"),
-        Symbol::new("/", "a/b", "相除，与乘法同级，从左往右计算"),
-        Symbol::new("e", "e", "自然常数，可输入 e^x"),
-        Symbol::new("exp", "exp(x)", "自然指数函数，与 e^x 等价"),
-        Symbol::new("cos", "cos(x)", "余弦，参数单位为弧度"),
-        Symbol::new("pi", "pi", "圆周率"),
-    ]);
-    modules.register_parser("practice", practice, |text, _| parse_with_spans(text, true))?;
-    modules.register_evaluator("range", move |origin, parsed: Parsed| {
-        let path = crate::practice::trace(*origin, |x| parsed.expression.at(x));
-        Ok(output(path, parsed.powers))
+    modules.register_parser("real", grammar, |text, _| parse(text))?;
+    modules.register_evaluator("graph", |origin, parsed: Parsed| {
+        Ok(crate::Output {
+            path: parsed.expression.graph(*origin),
+            powers: parsed.powers,
+        })
     })
+}
+
+/// 按房间的实数语法解析一次，返回的函数可脱离源文本直接求值。
+/// 横坐标非有限、超出定义域或结果无法表示为有限实数时返回 None。
+pub fn parse_real(source: &str) -> Result<impl Fn(f64) -> Option<f64> + use<>, String> {
+    let expression = parse(source)?.expression;
+    Ok(move |x| expression.at(x))
 }
 
 #[derive(Debug)]
@@ -69,6 +60,9 @@ enum Expression {
 
 impl Expression {
     fn at(&self, x: f64) -> Option<f64> {
+        if !x.is_finite() {
+            return None;
+        }
         self.eval(x)?.finish()
     }
 
@@ -94,12 +88,13 @@ impl Expression {
     }
 }
 
+#[derive(Debug)]
 struct Parsed {
     expression: Expression,
     powers: Vec<PowerSpan>,
 }
 
-fn parse_with_spans(source: &str, practice: bool) -> Result<Parsed, String> {
+fn parse(source: &str) -> Result<Parsed, String> {
     // 每层括号、负号或右结合乘方至少消耗一个字节，长度同时限制递归深度。
     if source.len() > MAX_BYTES {
         let position = source
@@ -112,7 +107,6 @@ fn parse_with_spans(source: &str, practice: bool) -> Result<Parsed, String> {
     let mut cursor = Cursor {
         source,
         rest: source.trim_start(),
-        practice,
         powers: vec![],
     };
     let expression = cursor.sum()?;
@@ -128,7 +122,6 @@ fn parse_with_spans(source: &str, practice: bool) -> Result<Parsed, String> {
 struct Cursor<'a> {
     source: &'a str,
     rest: &'a str,
-    practice: bool,
     powers: Vec<PowerSpan>,
 }
 
@@ -150,13 +143,12 @@ impl Cursor<'_> {
         let mut left = self.signed_power()?;
         loop {
             // 直接消费原文，保留报错列号。相邻的两个数字不能当成省略乘号。
-            let implicit = self.practice
-                && self
-                    .rest
-                    .starts_with(|c: char| c == '(' || c.is_ascii_alphabetic());
+            let implicit = self
+                .rest
+                .starts_with(|c: char| c == '(' || c.is_ascii_alphabetic());
             left = if implicit || self.eat('*') {
                 Expression::Mul(Box::new(left), Box::new(self.signed_power()?))
-            } else if self.practice && self.eat('/') {
+            } else if self.eat('/') {
                 Expression::Div(Box::new(left), Box::new(self.signed_power()?))
             } else {
                 return Ok(left);
@@ -188,7 +180,7 @@ impl Cursor<'_> {
         if self.eat('x') {
             return Ok(Expression::X);
         }
-        if self.practice && self.rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        if self.rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
             // 先匹配长记法。exp 是函数，而 ex 和 pix 都是相邻的两个因子。
             let Some(name) = ["exp", "sin", "cos", "pi", "e"]
                 .into_iter()
@@ -268,12 +260,20 @@ mod tests {
     use super::*;
     use gwu_complex_fields::{STEPS, Stop};
 
-    fn parse(text: &str) -> Result<Expression, String> {
-        parse_with_spans(text, false).map(|parsed| parsed.expression)
+    fn evaluate(source: &str, x: f64) -> Option<f64> {
+        parse_real(source).unwrap()(x)
     }
 
-    fn practice(text: &str) -> Result<Expression, String> {
-        parse_with_spans(text, true).map(|parsed| parsed.expression)
+    #[test]
+    fn standalone_function_uses_raw_coordinates_without_borrowing_the_source() {
+        let curve = {
+            let source = String::from("2x + cos(0) / exp(0)");
+            parse_real(&source).unwrap()
+        };
+        assert_eq!(curve(-3.), Some(-5.));
+        assert_eq!(curve(20.), Some(41.));
+        assert_eq!(curve(f64::NAN), None);
+        assert_eq!(curve(f64::INFINITY), None);
     }
 
     #[test]
@@ -284,7 +284,7 @@ mod tests {
             ("x^(-99(x-1.5)) + 1", vec!["^(-99(x-1.5))"]),
             ("(1+e^(-x))^(-1)", vec!["^(-x)", "^(-1)"]),
         ] {
-            let parsed = parse_with_spans(source, true).unwrap();
+            let parsed = parse(source).unwrap();
             let ranges: Vec<_> = parsed
                 .powers
                 .iter()
@@ -312,12 +312,12 @@ mod tests {
             (" .5 + 2 * x^2 - 1.5 ", 17.0),
             ("10-3-2", 5.0),
         ] {
-            assert_eq!(parse(text).unwrap().at(3.0), Some(expected), "{text}");
+            assert_eq!(evaluate(text, 3.0), Some(expected), "{text}");
         }
     }
 
     #[test]
-    fn practice_accepts_implicit_factors_without_rewriting_diagnostics() {
+    fn implicit_factors_preserve_diagnostic_positions() {
         for (source, value) in [
             ("2x^2", 18.0),
             ("2 (x+1) (x-1)", 16.0),
@@ -332,17 +332,17 @@ mod tests {
             ("2^3^2", 512.0),
             ("e^0+exp(0)", 2.0),
         ] {
-            assert_eq!(practice(source).unwrap().at(3.), Some(value), "{source}");
+            assert_eq!(evaluate(source, 3.), Some(value), "{source}");
         }
         for bad in [
             "1..2", "1 2", "2sin x", "2exp()", "sin(x))", "2^", "(x+3", "()", "co(x)",
         ] {
-            assert!(practice(bad).is_err(), "{bad}");
+            assert!(parse_real(bad).is_err(), "{bad}");
         }
-        let err = practice("2(x+1)　@").unwrap_err();
+        let err = parse("2(x+1)　@").unwrap_err();
         assert!(err.starts_with("第 8 个字符"), "{err}");
         assert!(
-            practice("x^(2^)")
+            parse("x^(2^)")
                 .unwrap_err()
                 .starts_with("第 6 个字符处缺少指数")
         );
@@ -355,11 +355,11 @@ mod tests {
             "(1+e^(-99(x-1.5)))^-1",
             "1/(1+exp(-99(x-1.5)))",
         ] {
-            let curve = practice(source).unwrap();
-            assert_eq!(curve.at(-19.), Some(0.));
-            assert_eq!(curve.at(1.5), Some(0.5));
-            assert_eq!(curve.at(25.), Some(1.));
-            assert!((curve.at(1.51).unwrap() - 0.729087922).abs() < 1e-8);
+            let curve = parse_real(source).unwrap();
+            assert_eq!(curve(-19.), Some(0.));
+            assert_eq!(curve(1.5), Some(0.5));
+            assert_eq!(curve(25.), Some(1.));
+            assert!((curve(1.51).unwrap() - 0.729087922).abs() < 1e-8);
         }
         for bad in [
             "0^-1",
@@ -373,7 +373,7 @@ mod tests {
             "(exp(999)-exp(999))^-1",
             "1/((-1)^.5)",
         ] {
-            assert_eq!(practice(bad).unwrap().at(0.), None, "{bad}");
+            assert_eq!(evaluate(bad, 0.), None, "{bad}");
         }
     }
 
@@ -387,20 +387,17 @@ mod tests {
             ("(-2)^2001 * 2^(-2000)", -2.),
             ("(exp(1000)-exp(999))/exp(1000)", 1. - 1. / E),
         ] {
-            assert!(
-                (practice(text).unwrap().at(0.).unwrap() - want).abs() < 1e-12,
-                "{text}"
-            );
+            assert!((evaluate(text, 0.).unwrap() - want).abs() < 1e-12, "{text}");
         }
-        assert!(practice("1/exp(710)").unwrap().at(0.).unwrap() > 0.);
-        assert_eq!(practice("((-2)^2001)^(-.5)").unwrap().at(0.), None);
-        assert_eq!(practice("0^(-exp(-1000))").unwrap().at(0.), None);
-        assert_eq!(practice("0^exp(-1000)").unwrap().at(0.), Some(0.));
+        assert!(evaluate("1/exp(710)", 0.).unwrap() > 0.);
+        assert_eq!(evaluate("((-2)^2001)^(-.5)", 0.), None);
+        assert_eq!(evaluate("0^(-exp(-1000))", 0.), None);
+        assert_eq!(evaluate("0^exp(-1000)", 0.), Some(0.));
         for text in ["exp(-exp(-99(x-1.5)))", "e^(-e^(-99(x-1.5)))"] {
-            let curve = practice(text).unwrap();
-            assert_eq!(curve.at(-19.), Some(0.));
-            assert!((curve.at(1.5).unwrap() - 1. / E).abs() < 1e-15);
-            assert_eq!(curve.at(25.), Some(1.));
+            let curve = parse_real(text).unwrap();
+            assert_eq!(curve(-19.), Some(0.));
+            assert!((curve(1.5).unwrap() - 1. / E).abs() < 1e-15);
+            assert_eq!(curve(25.), Some(1.));
         }
     }
 
@@ -408,8 +405,11 @@ mod tests {
     fn graph_offsets_the_curve_at_the_launch_point() {
         let origin = Complex64::new(1.0, 2.0);
         for text in ["x^2", "x^2 + 7"] {
-            let trace = parse(text).unwrap().graph(origin);
+            let trace = parse(text).unwrap().expression.graph(origin);
             assert_eq!(trace.stop, Stop::ParameterLimit);
+            assert_eq!(trace.samples.len(), STEPS + 1);
+            assert_eq!(trace.samples[0].t, 0.);
+            assert_eq!(trace.samples[STEPS].t, 1.);
             for sample in trace.samples {
                 let x = origin.re + sample.t;
                 assert_eq!(sample.position, Complex64::new(x, 1.0 + x * x));
@@ -420,31 +420,34 @@ mod tests {
     #[test]
     fn graph_stops_before_the_first_non_finite_value() {
         for text in ["(-1)^.5", "10^400", "(0^-1)^0"] {
-            let trace = parse(text).unwrap().graph(Complex64::ZERO);
+            let trace = parse(text).unwrap().expression.graph(Complex64::ZERO);
             assert_eq!(trace.stop, Stop::NonFinite, "{text}");
             assert!(trace.samples.is_empty());
         }
-        let trace = parse("(x-.5)^-1").unwrap().graph(Complex64::ZERO);
+        let trace = parse("(x-.5)^-1")
+            .unwrap()
+            .expression
+            .graph(Complex64::ZERO);
         assert_eq!(trace.stop, Stop::NonFinite);
         assert_eq!(trace.samples.len(), STEPS / 2);
         assert!(trace.samples.iter().all(|s| s.position.is_finite()));
     }
 
     #[test]
-    fn diagnostics_count_characters_and_reject_implicit_products() {
+    fn diagnostics_count_characters_for_invalid_tokens() {
         for (text, position) in [
             ("", 1),
             ("i", 1),
             ("z", 1),
-            ("sin(x)", 1),
-            ("2x", 2),
-            ("x(x)", 2),
+            ("tan(x)", 1),
+            ("2z", 2),
+            ("x()", 3),
             ("(x)2", 4),
             ("(x", 3),
             ("2^", 3),
             ("x+　π", 4),
             ("2.3.4", 4),
-            ("x/2", 2),
+            ("x/", 3),
             ("NaN", 1),
         ] {
             let error = parse(text).unwrap_err();
@@ -458,9 +461,9 @@ mod tests {
     #[test]
     fn byte_limit_bounds_recursion_even_for_unclosed_groups() {
         let deep = format!("{}x", "-".repeat(255));
-        assert_eq!(parse(&deep).unwrap().at(1.0), Some(-1.0));
+        assert_eq!(evaluate(&deep, 1.0), Some(-1.0));
         let powers = format!("{}x", "1^".repeat(127));
-        assert_eq!(parse(&powers).unwrap().at(1.0), Some(1.0));
+        assert_eq!(evaluate(&powers, 1.0), Some(1.0));
         assert!(parse(&"(".repeat(256)).is_err());
         let over = format!("{}x", "　".repeat(86));
         assert_eq!(

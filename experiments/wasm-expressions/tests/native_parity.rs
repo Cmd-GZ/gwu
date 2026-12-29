@@ -1,7 +1,6 @@
-//! 让原生练习场和实际的 Haskell / C 客体分别处理同一份原文。
-use gwu_complex_fields::{Complex64, Stop};
-use gwu_framework::{Core, Defaults, Mode, Ruleset, SubmitError};
-use gwu_roomserver::{LocalRoom, Modules, modules};
+//! 对照原生实函数与 Wasm 模块对同一份原文的数值和诊断。
+use gwu_framework::{Ruleset, SubmitError};
+use gwu_roomserver::parse_real;
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 use std::path::Path;
@@ -17,71 +16,37 @@ fn load() -> Lab {
     .expect("请运行 ./build-guests.sh，不能跳过真实模块")
 }
 
-fn practice(modules: &Modules, x: f64) -> LocalRoom<'_> {
-    modules
-        .open(
-            &Core {
-                id: "practice".into(),
-                modes: vec![Mode::new("normal", "普通实函数", "range")],
-            },
-            &Defaults {
-                parser: Some("practice".into()),
-                packs: vec![],
-            },
-            &Ruleset::only(&["normal"]),
-            Complex64::new(x, 0.),
-        )
-        .unwrap()
-}
-
 #[test]
-fn wasm_differences_match_unclipped_practice_trajectories() -> Result {
-    let modules = modules()?;
+fn scalar_values_match_the_native_real_function() -> Result {
     let lab = load();
     let rules = Ruleset::only(&["normal"]);
-    let end = lab.open(&rules, Point { x: 25., y: 0. })?;
-    let sigmoid = "(1+(2.718281828)^(-99(x-1.5)))^(-1)";
-    let cases: &[(f64, &[&str])] = &[
-        // x² 从 24.75 起飞时只上升 12.4375，末点不会被上边界裁掉。
-        (24.75, &["x^2/1"]),
-        (1.5, &[sigmoid]),
-        (1.51, &[sigmoid]),
-        (
-            -19.,
-            &[
-                sigmoid,
-                "2 (x+1)(x-2)/128",
-                "2pix/32",
-                "ex/16",
-                "xexp(0)/8",
-                "x(x-2)^2/4096",
-                "1/4x",
-                ".125x - x/16 - x/32",
-                "(x/25)^2^3",
-                "((x/25)^2)^3",
-                "-x^2/64",
-                "(-x)^2/64",
-                "2^-2^2x",
-                "2sin(pi x/9)cos(x/4) + exp(x/25)/e",
-                "0.2*x - 6.2*sin(0.115*(x + 19))",
-            ],
-        ),
-    ];
-    for &(x, sources) in cases {
-        let native = practice(&modules, x);
-        let start = lab.open(&rules, Point { x, y: 0. })?;
-        for &source in sources {
-            let path = native.evaluate("normal", source)?;
-            assert_eq!(path.stop, Stop::ParameterLimit, "{source}, x₀={x}");
-            // 裁边同样返回 ParameterLimit，必须核实末点确实到达了右边界。
-            let last = path.samples.last().unwrap();
-            assert_eq!(last.position.re, 25., "{source}, x₀={x}");
-            let dy =
-                end.evaluate("normal", source)?.value - start.evaluate("normal", source)?.value;
-            let actual = last.position.im;
+    // 同时覆盖 sigmoid 的两端、拐点及其邻域。
+    for x in [-8., 1.5, 1.51, 8.] {
+        let wasm = lab.open(&rules, Point { x, y: 0. })?;
+        for source in [
+            "x^2/1",
+            "(1+(2.718281828)^(-99(x-1.5)))^(-1)",
+            "2 (x+1)(x-2)/128",
+            "2pix/32",
+            "ex/16",
+            "xexp(0)/8",
+            "x(x-2)^2/4096",
+            "1/4x",
+            ".125x - x/16 - x/32",
+            "(x/25)^2^3",
+            "((x/25)^2)^3",
+            "-x^2/64",
+            "(-x)^2/64",
+            "2^-2^2x",
+            "2sin(pi x/9)cos(x/4) + exp(x/25)/e",
+            "0.2*x - 6.2*sin(0.115*(x + 19))",
+        ] {
+            let expected = parse_real(source)?(x)
+                .unwrap_or_else(|| panic!("Rust {source} 在 x={x} 应有有限值"));
+            let actual = wasm.evaluate("normal", source)?.value;
             assert!(
-                (actual - dy).abs() < 1e-12,
-                "{source}, x₀={x}, Rust={actual}, Wasm={dy}"
+                (actual - expected).abs() < 1e-12,
+                "{source}, x={x}, Rust={expected}, Wasm={actual}"
             );
         }
     }
@@ -89,15 +54,12 @@ fn wasm_differences_match_unclipped_practice_trajectories() -> Result {
 }
 
 #[test]
-fn invalid_launch_values_stop_the_trace_and_fail_point_evaluation() -> Result {
-    let modules = modules()?;
-    let native = practice(&modules, -19.);
+fn undefined_or_nonfinite_values_fail_during_evaluation() -> Result {
+    let x = -8.;
     let lab = load();
-    let wasm = lab.open(&Ruleset::only(&["normal"]), Point { x: -19., y: 0. })?;
-    for source in ["x^.5", "1/(x+19)", "(x+19)^-2", "exp(-99x)"] {
-        let path = native.evaluate("normal", source)?;
-        assert_eq!(path.stop, Stop::NonFinite, "{source}");
-        assert!(path.samples.is_empty(), "{source}");
+    let wasm = lab.open(&Ruleset::only(&["normal"]), Point { x, y: 0. })?;
+    for source in ["x^.5", "1/(x+8)", "(x+8)^-2", "exp(-99x)"] {
+        assert_eq!(parse_real(source)?(x), None, "{source}");
         let error = wasm.evaluate("normal", source).unwrap_err();
         assert!(
             matches!(error, SubmitError::Evaluation(_)),
@@ -109,10 +71,8 @@ fn invalid_launch_values_stop_the_trace_and_fail_point_evaluation() -> Result {
 
 #[test]
 fn both_parsers_mark_the_same_character_in_the_original_input() -> Result {
-    let modules = modules()?;
-    let native = practice(&modules, -19.);
     let lab = load();
-    let wasm = lab.open(&Ruleset::only(&["normal"]), Point { x: -19., y: 0. })?;
+    let wasm = lab.open(&Ruleset::only(&["normal"]), Point { x: 0., y: 0. })?;
     for (source, position) in [
         ("x^-", 4),
         ("x^　)", 4),
@@ -128,12 +88,16 @@ fn both_parsers_mark_the_same_character_in_the_original_input() -> Result {
         ("sin(x,2)", 6),
     ] {
         let prefix = format!("第 {position} 个字符处");
-        for (parser, error) in [
-            ("Rust", native.evaluate("normal", source).unwrap_err()),
-            ("Wasm", wasm.evaluate("normal", source).unwrap_err()),
-        ] {
+        let native = parse_real(source)
+            .err()
+            .unwrap_or_else(|| panic!("Rust 意外接受 {source:?}"));
+        let error = wasm.evaluate("normal", source).unwrap_err();
+        let SubmitError::Parse(message) = error else {
+            panic!("Wasm 应在解析阶段拒绝 {source:?}，实际为{error}");
+        };
+        for (parser, error) in [("Rust", native), ("Wasm", message)] {
             assert!(
-                matches!(&error, SubmitError::Parse(msg) if msg.starts_with(&prefix)),
+                error.starts_with(&prefix),
                 "{parser} {source:?} 应在{prefix}报错，实际为{error}"
             );
         }

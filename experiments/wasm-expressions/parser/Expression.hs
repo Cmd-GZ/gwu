@@ -19,6 +19,16 @@ data Expr = Number String | Apply Entry Site [Expr] deriving (Show, Eq)
 apply :: Entry -> Token -> Int -> [Expr] -> Expr
 apply e t finish = Apply e (Site (begin t - 1) (end t - 1) (finish - 1))
 
+-- 拆分连写标识符和补隐式运算符时，共用同一个右因子判定。
+-- 禁用调用后保留同名的前缀用法。单独的前缀不能让 x-y 改解为 x*(-y)。
+factorName :: Grammar -> String -> [Entry] -> Bool
+factorName grammar word = any (eligible . form)
+  where
+    eligible Atom = True
+    eligible Call = True
+    eligible (Prefix _) = Text.pack word `Set.member` blockedCalls grammar
+    eligible _ = False
+
 tokenize :: Grammar -> String -> [Token]
 tokenize grammar = go 1
   where
@@ -47,10 +57,10 @@ tokenize grammar = go 1
     factors word = do
       _ <- implicit grammar
       name <- longest grammar word
-      let forms = map form (lookupWord name)
+      let options = lookupWord name
       if name == word
-        then if Atom `elem` forms || Call `elem` forms then Just [name] else Nothing
-        else if Atom `elem` forms
+        then if factorName grammar name options then Just [name] else Nothing
+        else if any ((== Atom) . form) options
           then (name:) <$> factors (drop (length name) word)
           else Nothing
     decimal s = case span isDigit s of
@@ -100,7 +110,7 @@ parse grammar source = do
     follows (Infix _ _) = True
     follows (Postfix _) = True
     follows _ = False
-    startsFactor t = spelling t == "(" || any (\e -> form e `elem` [Atom, Call]) (choices t)
+    startsFactor t = spelling t == "(" || factorName grammar (spelling t) (choices t)
 
     operand :: [Token] -> Parsed
     operand [] = Left "缺少输入结束标记"

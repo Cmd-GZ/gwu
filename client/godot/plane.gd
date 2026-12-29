@@ -2,30 +2,20 @@ extends Control
 
 const Ink := preload("res://ink.gd")
 const Camera := preload("res://viewport.gd")
-const Terrain := preload("res://terrain.gd")
 const FLIGHT_SECONDS := 1.6
-const FLASH_SECONDS := 0.55
 
 signal landed
-signal view_changed
 
 var camera := Camera.new()
 var show_grid := true
 var world: Array = []
-var discs: Array = []
-var terrain := Terrain.new()
-var before_shot: Array = []
-var effects: Array = []
-var applied := 0
 var segments: Array = []
 var preview := false
-var stop := ""
 var duration := 0.0
 var elapsed := 0.0
 var playing := false
 var fingers := {}
 var dragging := false
-var user_moved := false
 
 
 func _ready() -> void:
@@ -35,16 +25,11 @@ func _ready() -> void:
 	_resize()
 
 
-func configure(plot: Dictionary, keep_camera := false) -> void:
-	# 换房或重置后以房间下发的快照为准，不把上次的命中带进新地图。
-	effects = []
-	show_path([], "", true)
-	discs = plot.get("discs", []).duplicate()
-	terrain.rebuild(discs)
+func configure(plot: Dictionary) -> void:
+	show_path([], false)
 	world = plot.get("world", [])
 	camera.bounds = plot.get("bounds", [-5., 5., -3., 3.])
-	if not keep_camera:
-		home()
+	home()
 
 
 func _resize() -> void:
@@ -58,15 +43,13 @@ func _resize() -> void:
 func home() -> void:
 	camera.padding = _margin()
 	camera.reset(size, camera.bounds)
-	user_moved = false
-	view_changed.emit()
 	queue_redraw()
 
 
 func _margin() -> Vector2:
 	if world.is_empty():
 		return Vector2.ZERO
-	# 两轴分别缓慢增加留白，避免窗口刚跨过断点时地图反向缩小。
+	# 两轴分别缓慢增加留白，避免窗口刚跨过断点时视图反向缩小。
 	var horizontal := clampf((size.x - 560.0) * 0.25, 0, 35)
 	var vertical := clampf((size.y - 330.0) * 0.25, 0, 19)
 	return Vector2(3 + horizontal, 4 + vertical)
@@ -81,12 +64,6 @@ func map_rect() -> Rect2:
 
 func zoom_at(focus: Vector2, factor: float, mask := Vector2.ONE) -> void:
 	camera.zoom(focus, Vector2.ONE + mask * (factor - 1.0))
-	_changed()
-
-
-func _changed() -> void:
-	user_moved = true
-	view_changed.emit()
 	queue_redraw()
 
 
@@ -109,12 +86,12 @@ func _gui_input(event: InputEvent) -> void:
 			zoom_at(event.position, pow(1.18, step * (event.factor if event.factor > 0 else 1.0)), mask)
 	elif event is InputEventMouseMotion and dragging:
 		camera.pan(event.relative)
-		_changed()
+		queue_redraw()
 	elif event is InputEventMagnifyGesture and fingers.size() < 2:
 		zoom_at(event.position, event.factor)
 	elif event is InputEventPanGesture and fingers.size() < 2:
 		camera.pan(-event.delta * 12.0)
-		_changed()
+		queue_redraw()
 	elif event is InputEventScreenTouch:
 		if event.pressed:
 			fingers[event.index] = event.position
@@ -133,7 +110,7 @@ func _gui_input(event: InputEvent) -> void:
 			var factor := maxf(1, anchor.distance_to(event.position)) / maxf(1, anchor.distance_to(old))
 			camera.zoom((anchor + old) * 0.5, Vector2.ONE * factor)
 			camera.pan((event.position - old) * 0.5)
-		_changed()
+		queue_redraw()
 	else:
 		return
 	accept_event()
@@ -146,12 +123,7 @@ func _notification(what: int) -> void:
 
 
 # 使用接收顺序分段，绝不以 x 排序。静止点、连续断点和空结果都合法。
-func show_path(events: Array, reason: String, is_preview: bool, changes: Array = []) -> void:
-	# 编辑或连发可以打断动画，但不能撤销房间已结算的场景变化。
-	_apply_until(INF)
-	effects = changes
-	applied = 0
-	before_shot = [] if effects.is_empty() else discs.duplicate()
+func show_path(events: Array, is_preview: bool) -> void:
 	segments.clear()
 	var part: Array = []
 	duration = 0.0
@@ -163,7 +135,6 @@ func show_path(events: Array, reason: String, is_preview: bool, changes: Array =
 			duration = event.t
 		else:
 			part = []
-	stop = reason
 	preview = is_preview
 	elapsed = 0.0
 	playing = not preview and not segments.is_empty()
@@ -174,10 +145,6 @@ func show_path(events: Array, reason: String, is_preview: bool, changes: Array =
 func replay() -> void:
 	if segments.is_empty() or preview:
 		return
-	if not effects.is_empty():
-		discs = before_shot.duplicate()
-		terrain.rebuild(discs)
-		applied = 0
 	playing = true
 	elapsed = 0
 	set_process(true)
@@ -188,27 +155,12 @@ func _playhead() -> float:
 	return duration * (elapsed / FLIGHT_SECONDS) if playing and elapsed < FLIGHT_SECONDS else INF
 
 
-func _apply_until(t: float) -> void:
-	while applied < effects.size() and effects[applied].t <= t:
-		var change: Dictionary = effects[applied]
-		match change.type:
-			"target_hit":
-				discs.remove_at(int(change.target))
-			"crater":
-				var hole := {"kind":"hole", "x":change.x, "y":change.y, "radius":change.radius}
-				discs.append(hole)
-				terrain.cut(hole)
-		applied += 1
-
-
 func _process(delta: float) -> void:
 	elapsed += delta
-	_apply_until(_playhead())
 	if playing and elapsed >= FLIGHT_SECONDS:
 		playing = false
-		landed.emit()
-	if elapsed > FLIGHT_SECONDS + FLASH_SECONDS:
 		set_process(false)
+		landed.emit()
 	queue_redraw()
 
 
@@ -222,19 +174,8 @@ func _draw() -> void:
 	if not world.is_empty():
 		draw_rect(visible_area, Color("05090c"))
 	_draw_grid(visible_area)
-	terrain.draw(self, camera)
-	var head := _curve()
-	for disc in discs:
-		if disc.kind in ["origin", "target"]:
-			_marker(disc)
-	if not segments.is_empty() and not preview:
-		if playing:
-			draw_circle(head, 5, Ink.TEXT, true, -1, true)
-		for i in applied:
-			var change: Dictionary = effects[i]
-			var time := FLIGHT_SECONDS * float(change.t) / duration if duration > 0.0 else 0.0
-			var ink := Ink.GOLD if change.type == "target_hit" else Ink.RED
-			_impact(camera.project(change.x, change.y), (elapsed - time) / FLASH_SECONDS, ink)
+	if not segments.is_empty():
+		_curve()
 	if not world.is_empty():
 		_draw_border(area)
 
@@ -302,55 +243,19 @@ func _draw_grid(area: Rect2) -> void:
 			var w := Ink.ROMAN.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
 			var pos := cross_point + (Vector2(-w/2, font_size + 6) if axis == 0 else Vector2(-w-9, font_size/3.0))
 			if area.encloses(Rect2(pos - Vector2(0, font_size), Vector2(w, font_size + 2))):
-				if _clear_of_discs(pos + Vector2(w/2, -font_size/2.0), w/2):
-					draw_string_outline(Ink.ROMAN, pos.round(), label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, 3, Ink.PAPER)
-					draw_string(Ink.ROMAN, pos.round(), label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, tick_color)
+				draw_string_outline(Ink.ROMAN, pos.round(), label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, 3, Ink.PAPER)
+				draw_string(Ink.ROMAN, pos.round(), label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, tick_color)
 	if origin.x >= area.position.x and origin.x <= area.end.x:
 		draw_line(Vector2(origin.x,area.position.y), Vector2(origin.x,area.end.y), axis_color, 1.15, true)
 	if origin.y >= area.position.y and origin.y <= area.end.y:
 		draw_line(Vector2(area.position.x,origin.y), Vector2(area.end.x,origin.y), axis_color, 1.15, true)
 
 
-func _clear_of_discs(p: Vector2, padding: float) -> bool:
-	for disc in discs:
-		if disc.kind == "hole":
-			continue
-		var distance: Vector2 = (p - camera.project(disc.x, disc.y)) / (camera.scale * float(disc.radius) + Vector2.ONE * (padding+4.))
-		if distance.length_squared() < 1:
-			return false
-	return true
-
-
-func _marker(disc: Dictionary) -> void:
-	var p := camera.project(disc.x, disc.y)
-	var radius: Vector2 = camera.scale * float(disc.radius)
-	if not Rect2(p - radius, 2 * radius).grow(40).intersects(Rect2(Vector2.ZERO, size)):
-		return
-	var ink := Ink.GOLD if disc.kind == "origin" else Ink.RED
-	# 椭圆外缘始终按世界半径投影，单轴拉伸时描边仍保持像素宽度。
-	var outline := PackedVector2Array()
-	var count := clampi(int(radius.length() * 1.25), 48, 256)
-	for i in count:
-		outline.append(p + radius * Vector2.from_angle(TAU * i / count))
-	draw_colored_polygon(outline, Ink.PAPER)
-	outline.append(outline[0])
-	draw_polyline(outline, ink, 2.2, true)
-	# 内点用屏幕空间描边，避免缩放抗锯齿边缘导致发虚。
-	var dot := PackedVector2Array()
-	for i in 36:
-		dot.append(p + radius * 0.46 * Vector2.from_angle(TAU * i / 36))
-	draw_colored_polygon(dot, ink)
-	dot.append(dot[0])
-	draw_polyline(dot, ink, 0.9, true)
-	var label_size := 16 if size.x < 580 or size.y < 300 else 22
-	var label_pos := p + Vector2(-60, radius.y + label_size + 2)
-	draw_string_outline(Ink.ROMAN, label_pos, disc.label, HORIZONTAL_ALIGNMENT_CENTER, 120, label_size, 4, Ink.PAPER)
-	draw_string(Ink.ROMAN, label_pos, disc.label, HORIZONTAL_ALIGNMENT_CENTER, 120, label_size, ink)
-
-
-func _curve() -> Vector2:
+func _curve() -> void:
 	var until := _playhead()
-	var head := Vector2.ZERO
+	var first: Dictionary = segments[0][0]
+	var launch: Vector2 = camera.project(first.x, first.y)
+	var head := launch
 	var width := 2.4 if size.y < 300 else 3.1
 	for part in segments:
 		var points := PackedVector2Array()
@@ -375,13 +280,9 @@ func _curve() -> Vector2:
 				draw_polyline(points, Ink.BLUE, width, true)
 		elif points.size() == 1:
 			draw_circle(points[0], 4, Ink.BLUE, true, -1, true)
-	if not segments.is_empty() and discs.is_empty():
-		var first: Dictionary = segments[0][0]
-		var launch: Vector2 = camera.project(first.x, first.y)
-		draw_circle(launch, 7, Ink.GOLD, false, 1.8, true)
-		draw_circle(launch, 3.5, Ink.GOLD, true, -1, true)
-		draw_circle(head, 4, Ink.BLUE, true, -1, true)
-	return head
+	draw_circle(launch, 7, Ink.GOLD, false, 1.8, true)
+	draw_circle(launch, 3.5, Ink.GOLD, true, -1, true)
+	draw_circle(head, 5 if playing else 4, Ink.TEXT if playing else Ink.BLUE, true, -1, true)
 
 
 # 按屏幕弧长划虚线，密集取样不会让每个短线段重新起笔。
@@ -419,14 +320,3 @@ func _dashes(points: PackedVector2Array, width: float) -> void:
 				remaining = dash if visible_part else gap
 	if not stroke.is_empty():
 		draw_polyline(stroke, Ink.BLUE, width, true)
-
-
-func _impact(head: Vector2, fraction: float, ink: Color) -> void:
-	if fraction < 0 or fraction >= 1:
-		return
-	draw_circle(head, 5.0 * (1.0-fraction), ink, true, -1, true)
-	for i in 12:
-		var ray := Vector2.from_angle(i * TAU / 12)
-		var length := 36 if i % 2 == 0 else 25
-		draw_line(head + ray * (6 + 14 * fraction), head + ray * (length + 12 * fraction),
-				Color(ink, 1.0 - fraction), 2.0, true)

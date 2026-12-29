@@ -6,16 +6,15 @@ mod tests;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
-use gwu_protocol::{Effect, Event, Mode, Reply, Request, receive, send};
+use gwu_protocol::{Event, Mode, Reply, Request, receive, send};
 
 pub const HELP: &str = "\
 rooms                  列出本地房间
-join 房间              加入房间并查看可用模式
+join 房间名            加入房间并查看可用模式，房间名可含空格
 modes                  显示当前房间的模式
 hint 模式 [前缀]       按前缀查找可用记法
 help 模式 [记法]       查看用法和说明
 fire 模式 表达式       提交原文并查看有序轨迹
-reset                  恢复支持重置的房间的初始地图
 help                   显示这些命令
 quit                   退出";
 
@@ -90,11 +89,14 @@ fn dialogue(
             ("", _) => continue,
             ("quit", []) => return Ok(()),
             ("rooms", []) => Request::Rooms,
-            ("reset", []) => Request::Reset,
-            ("join", [name]) => Request::Join {
-                room: (*name).into(),
+            ("join", [_, ..]) => Request::Join {
+                room: rest.trim().into(),
             },
             ("fire", [_, ..]) => {
+                if current.is_none() {
+                    writeln!(out, "请先加入房间")?;
+                    continue;
+                }
                 // 只移除 mode 后的一个分隔符。表达式内的空白也影响错误位置。
                 let (mode, expression) = word(rest);
                 Request::Submit {
@@ -203,7 +205,6 @@ fn show(
             id,
             mode,
             events,
-            effects,
             stop,
             ..
         } => {
@@ -224,16 +225,6 @@ fn show(
                     }
                     if let Event::Point { t, x, y } = event {
                         writeln!(out, "  t={t}  ({x}, {y})")?;
-                    }
-                }
-            }
-            for effect in effects {
-                match effect {
-                    Effect::TargetHit { t, x, y, .. } => {
-                        writeln!(out, "  命中目标  t={t}  ({x}, {y})")?
-                    }
-                    Effect::Crater { t, x, y, radius } => {
-                        writeln!(out, "  炸出弹坑  t={t}  ({x}, {y})  r={radius}")?
                     }
                 }
             }

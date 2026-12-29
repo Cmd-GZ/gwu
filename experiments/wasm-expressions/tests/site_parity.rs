@@ -1,16 +1,16 @@
 use gwu_framework::{Position, Ruleset};
 use gwu_protocol::{PowerSpan, Reply, Request};
-use gwu_roomserver::{EXAMPLE_PACK, LocalSession, local_modules};
+use gwu_roomserver::{LocalSession, local_modules};
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 use std::path::Path;
 
 #[test]
-fn infix_caret_sites_match_native_practice_previews() -> Result<(), Box<dyn std::error::Error>> {
-    let modules = local_modules(EXAMPLE_PACK)?;
+fn infix_caret_sites_match_local_room_previews() -> Result<(), Box<dyn std::error::Error>> {
+    let modules = local_modules("[]")?;
     let mut session = LocalSession::new(&modules)?;
     let joined = session.handle(Request::Join {
-        room: "练习场".into(),
+        room: "Local Room".into(),
     })?;
     assert!(matches!(joined, Reply::Joined { .. }));
 
@@ -39,7 +39,7 @@ fn infix_caret_sites_match_native_practice_previews() -> Result<(), Box<dyn std:
             expression: source.into(),
         })?;
         let Reply::Preview { powers, .. } = reply else {
-            panic!("练习场未返回预览 {source:?}");
+            panic!("Local Room 未返回预览 {source:?}");
         };
         assert_eq!(powers.len(), source.matches('^').count(), "{source:?}");
 

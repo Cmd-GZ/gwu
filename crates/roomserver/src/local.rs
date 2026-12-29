@@ -1,192 +1,166 @@
-//! 一个本地连接复用多个房间。命令行与嵌入式客户端共用同一套请求处理。
+//! 终端子进程和嵌入式客户端共用的单房间会话。
 
-use std::collections::BTreeMap;
-use std::io::{self, BufRead, Write};
+use std::io::{BufRead, Write};
 
-use gwu_complex_fields::{Complex64, Stop, Trajectory};
+use gwu_complex_fields::{Complex64, Stop};
 use gwu_framework::{Core, Defaults, Mode, Ruleset};
-use gwu_protocol::{
-    Event, Mode as ModeInfo, Plot, PowerSpan, Reply, Request, Symbol, receive, send,
-};
+use gwu_protocol::{Event, Mode as ModeInfo, Plot, Reply, Request, Symbol, send};
 
-use crate::{
-    LocalRoom, Modules, assemble, both_fields, complex_core, complex_defaults, pack, practice,
-};
+use crate::{LocalRoom, Modules, Output, modules, pack};
 
-type Output = (Trajectory, Vec<PowerSpan>);
+const NAME: &str = "Local Room";
 
-pub fn local_modules(functions: &str) -> Result<Modules<Output>, String> {
-    let mut registry = assemble(|path, powers| (path, powers))?;
-    let pack = pack::load(functions).map_err(|e| format!("房间 B 函数包加载失败，{e}"))?;
-    registry.register_pack("local", pack)?;
+pub fn local_modules(functions: &str) -> Result<Modules, String> {
+    let mut registry = modules()?;
+    registry.register_pack("local", pack::load(functions)?)?;
     Ok(registry)
 }
 
+// 本地原型的三个模式共享原点和操作编号。可选的外部函数包使用复数语法。
+fn modes() -> [(Mode, Plot); 3] {
+    let mut normal = Mode::new("normal", "普通实函数", "graph");
+    normal.parser = Some("real".into());
+    normal.packs = Some(vec![]);
+    let plot = |notation: &str, examples: &[&str]| Plot {
+        notation: notation.into(),
+        bounds: [-1.5, 2.5, -1.5, 2.5],
+        world: None,
+        examples: examples.iter().map(|s| s.to_string()).collect(),
+    };
+    [
+        (normal, plot("f(x)", &["x^2", "sin(2pi*x)"])),
+        (
+            Mode::new("map", "复数位移场", "anchor"),
+            plot("f(z)", &["i*z", "z*z+i*z"]),
+        ),
+        (
+            Mode::new("velocity", "复数速度场", "rk4"),
+            plot("dz/dt", &["i", "1+4*i*z"]),
+        ),
+    ]
+}
+
 pub struct LocalSession<'a> {
-    rooms: BTreeMap<&'static str, LocalRoom<'a, Output>>,
-    joined: Option<String>,
-    arena: practice::Arena,
+    room: LocalRoom<'a>,
+    joined: bool,
 }
 
 impl<'a> LocalSession<'a> {
-    pub fn new(modules: &'a Modules<Output>) -> Result<Self, String> {
-        let a = modules.open(
-            &Core {
-                id: "classic".into(),
-                modes: vec![Mode::new("normal", "普通实函数", "graph")],
-            },
-            &Defaults {
-                parser: Some("real".into()),
-                packs: vec![],
-            },
-            &Ruleset::only(&["normal"]),
-            Complex64::new(1.0, 2.0),
-        )?;
-        let b = modules.open(
-            &complex_core(),
-            &Defaults {
-                packs: vec!["local".into()],
-                ..complex_defaults()
-            },
-            &both_fields(),
-            Complex64::ZERO,
-        )?;
+    pub fn new(modules: &'a Modules) -> Result<Self, String> {
+        let core = Core {
+            id: "local".into(),
+            modes: modes().into_iter().map(|(mode, _)| mode).collect(),
+        };
+        let defaults = Defaults {
+            parser: Some("complex".into()),
+            packs: vec!["local".into()],
+        };
+        let ids: Vec<_> = core.modes.iter().map(|mode| mode.id.as_str()).collect();
+        let room = modules.open(&core, &defaults, &Ruleset::only(&ids), Complex64::ZERO)?;
         Ok(Self {
-            rooms: BTreeMap::from([
-                ("A", a),
-                ("B", b),
-                (practice::NAME, practice::open(modules)?),
-            ]),
-            joined: None,
-            arena: practice::Arena::default(),
+            room,
+            joined: false,
         })
+    }
+
+    fn offers(&self) -> Vec<ModeInfo> {
+        modes()
+            .into_iter()
+            .filter_map(|(mode, plot)| {
+                let active = self.room.modes().find(|m| m.id == mode.id)?;
+                Some(ModeInfo {
+                    id: active.id.into(),
+                    title: active.title.into(),
+                    plot: Some(plot),
+                    symbols: active
+                        .symbols
+                        .iter()
+                        .map(|symbol| Symbol {
+                            text: symbol.text.clone(),
+                            usage: symbol.usage.clone(),
+                            description: symbol.description.clone(),
+                        })
+                        .collect(),
+                })
+            })
+            .collect()
     }
 
     pub fn handle(&mut self, request: Request) -> Result<Reply, String> {
-        match request {
-            Request::Rooms => Ok(Reply::Rooms {
-                rooms: std::iter::once(practice::NAME)
-                    .chain(
-                        self.rooms
-                            .keys()
-                            .copied()
-                            .filter(|id| *id != practice::NAME),
-                    )
-                    .map(String::from)
-                    .collect(),
-            }),
+        let (id, mode, output) = match request {
+            Request::Rooms => {
+                return Ok(Reply::Rooms {
+                    rooms: vec![NAME.into()],
+                });
+            }
             Request::Join { room } => {
-                let target = self
-                    .rooms
-                    .get(room.as_str())
-                    .ok_or_else(|| format!("找不到房间「{room}」"))?;
-                let modes = target
-                    .modes()
-                    .map(|mode| ModeInfo {
-                        id: mode.id.into(),
-                        title: mode.title.into(),
-                        plot: plot(&room, mode.id, &self.arena),
-                        symbols: mode
-                            .symbols
-                            .iter()
-                            .map(|symbol| Symbol {
-                                text: symbol.text.clone(),
-                                usage: symbol.usage.clone(),
-                                description: symbol.description.clone(),
-                            })
-                            .collect(),
-                    })
-                    .collect();
-                self.joined = Some(room.clone());
-                Ok(Reply::Joined { room, modes })
-            }
-            Request::Reset => {
-                let room = self.joined.as_deref().ok_or("请先加入房间")?;
-                if room != practice::NAME {
-                    return Err("本房间不支持重置地图".into());
+                if room != NAME {
+                    return Err(format!("找不到房间「{room}」"));
                 }
-                self.arena = practice::Arena::default();
-                self.handle(Request::Join {
-                    room: practice::NAME.into(),
-                })
+                self.joined = true;
+                return Ok(Reply::Joined {
+                    room,
+                    modes: self.offers(),
+                });
             }
+            _ if !self.joined => return Err("请先加入房间".into()),
             Request::Preview { mode, expression } => {
-                let room = self.joined.as_deref().ok_or("请先加入房间")?;
-                let target = self.rooms.get(room).ok_or("房间已关闭")?;
-                let (path, powers) = target
+                let result = self
+                    .room
                     .evaluate(&mode, &expression)
                     .map_err(|e| e.to_string())?;
-                let (events, stop) = encode(path, None);
-                Ok(Reply::Preview {
-                    events,
-                    stop,
-                    powers,
-                })
+                (None, mode, result)
             }
             Request::Submit { mode, expression } => {
-                let room = self.joined.as_deref().ok_or("请先加入房间")?;
-                let target = self.rooms.get_mut(room).ok_or("房间已关闭")?;
-                let shot = target
+                let shot = self
+                    .room
                     .submit(&mode, &expression)
                     .map_err(|e| e.to_string())?;
-                let (mut path, powers) = shot.result;
-                let (effects, end) = if room == practice::NAME {
-                    self.arena.resolve(&mut path)
-                } else {
-                    (Vec::new(), None)
-                };
-                let (events, stop) = encode(path, end);
-                Ok(Reply::Shot {
-                    room: room.into(),
-                    id: shot.id,
-                    mode,
-                    events,
-                    powers,
-                    effects,
-                    stop,
-                })
+                (Some(shot.id), mode, shot.result)
             }
+        };
+        let Output { path, powers } = output;
+        let stop = match path.stop {
+            Stop::ParameterLimit => "ParameterLimit",
+            Stop::StepMismatch => "StepMismatch",
+            Stop::NonFinite => "NonFinite",
         }
+        .into();
+        let events = path
+            .samples
+            .into_iter()
+            .map(|s| Event::Point {
+                t: s.t,
+                x: s.position.re,
+                y: s.position.im,
+            })
+            .collect();
+        Ok(match id {
+            None => Reply::Preview {
+                events,
+                powers,
+                stop,
+            },
+            Some(id) => Reply::Shot {
+                room: NAME.into(),
+                id,
+                mode,
+                events,
+                powers,
+                stop,
+            },
+        })
+    }
+
+    /// 两种传输收到的每个请求都对应一条回复，拒绝后仍可提交下一条。
+    pub fn exchange(&mut self, input: &[u8]) -> Reply {
+        serde_json::from_slice(input)
+            .map_err(|e| format!("请求格式错误，{e}"))
+            .and_then(|request| self.handle(request))
+            .unwrap_or_else(|reason| Reply::Rejected { reason })
     }
 }
 
-fn plot(room: &str, mode: &str, arena: &practice::Arena) -> Option<Plot> {
-    let (notation, bounds, examples): (_, _, &[&str]) = match (room, mode) {
-        (practice::NAME, _) => return Some(arena.plot()),
-        ("A", "normal") => ("f(x)", [-2., 4., -1., 6.], &["x^2", "x", "(x-1.5)^-1"]),
-        ("B", "map") => ("f(z)", [-3., 3., -2., 2.], &["4*z*(z-1)+i*z", "i", "i*z"]),
-        ("B", "velocity") => ("dz/dt", [-3., 3., -1., 3.], &["i", "1+4*i*z"]),
-        _ => return None,
-    };
-    Some(Plot {
-        notation: notation.into(),
-        examples: examples.iter().map(|s| s.to_string()).collect(),
-        bounds,
-        world: None,
-        discs: vec![],
-        can_reset: false,
-    })
-}
-
-fn encode(path: Trajectory, impact: Option<&str>) -> (Vec<Event>, String) {
-    let stop = impact.unwrap_or(match path.stop {
-        Stop::ParameterLimit => "ParameterLimit",
-        Stop::StepMismatch => "StepMismatch",
-        Stop::NonFinite => "NonFinite",
-    });
-    let events = path
-        .samples
-        .into_iter()
-        .map(|s| Event::Point {
-            t: s.t,
-            x: s.position.re,
-            y: s.position.im,
-        })
-        .collect();
-    (events, stop.into())
-}
-
-/// 在本地管道中交替读取一条请求、回复一条结果。普通请求错误不结束会话。
 pub fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
@@ -194,16 +168,14 @@ pub fn serve(
 ) -> Result<(), String> {
     let registry = local_modules(functions)?;
     let mut session = LocalSession::new(&registry)?;
-    loop {
-        let result = match receive(&mut input) {
-            Ok(Some(request)) => session.handle(request),
-            Ok(None) => return Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                Err(format!("请求格式错误，{error}"))
-            }
-            Err(error) => return Err(error.to_string()),
-        };
-        let reply = result.unwrap_or_else(|reason| Reply::Rejected { reason });
-        send(&mut output, &reply).map_err(|error| error.to_string())?;
+    let mut line = Vec::new();
+    while input
+        .read_until(b'\n', &mut line)
+        .map_err(|e| e.to_string())?
+        != 0
+    {
+        send(&mut output, &session.exchange(&line)).map_err(|e| e.to_string())?;
+        line.clear();
     }
+    Ok(())
 }

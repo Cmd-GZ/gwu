@@ -64,7 +64,7 @@ def main():
     action.add_argument("--build-only", action="store_true", help="只构建本机桥接库并导入资源")
     action.add_argument("--linux", action="store_true", help="导出 Linux x86-64 客户端")
     action.add_argument("--android", action="store_true", help="导出 Android arm64 调试 APK")
-    parser.add_argument("--pack", type=Path, help="启动时替换房间 B 的函数包")
+    parser.add_argument("--pack", type=Path, help="为本地房间的复数模式加载函数包")
     parser.add_argument("--release", action="store_true", help="本地运行时也优化桥接库")
     args = parser.parse_args()
     if args.pack and (args.test or args.test_render or args.build_only or args.linux or args.android):

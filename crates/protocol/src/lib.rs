@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub enum Request {
     Rooms,
     Join { room: String },
-    Reset,
     Preview { mode: String, expression: String },
     Submit { mode: String, expression: String },
 }
@@ -24,7 +23,7 @@ pub struct Mode {
     pub plot: Option<Plot>,
 }
 
-/// 本地绘图实验。坐标以世界单位计，颜色、字号和屏幕布局由客户端决定。
+/// 绘图参数。坐标以世界单位计，颜色、字号和屏幕布局由客户端决定。
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct Plot {
     pub notation: String,
@@ -34,19 +33,6 @@ pub struct Plot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world: Option<[f64; 4]>,
     pub examples: Vec<String>,
-    pub discs: Vec<Disc>,
-    /// 是否允许恢复本房间的初始地形与目标。镜头复位不需要发请求。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub can_reset: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Disc {
-    pub kind: String,
-    pub x: f64,
-    pub y: f64,
-    pub radius: f64,
-    pub label: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -72,21 +58,6 @@ pub enum Event {
     Break,
 }
 
-/// 房间已结算的场景变化，按 t 排序。客户端只同步播放，不重新判碰。
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Effect {
-    /// 移除当前 discs 列表中给定下标的目标。坐标是接触点而非圆心。
-    TargetHit {
-        t: f64,
-        x: f64,
-        y: f64,
-        target: usize,
-    },
-    /// 在接触点扣掉一个圆，追加到场景的洞列表。
-    Crater { t: f64, x: f64, y: f64, radius: f64 },
-}
-
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
@@ -97,7 +68,7 @@ pub enum Reply {
         room: String,
         modes: Vec<Mode>,
     },
-    /// 可在本地练习时预览几何路径。预览不结算、不占发射编号。
+    /// 预览几何路径，不占发射编号。
     Preview {
         events: Vec<Event>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -111,8 +82,6 @@ pub enum Reply {
         events: Vec<Event>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         powers: Vec<PowerSpan>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        effects: Vec<Effect>,
         stop: String,
     },
     Rejected {
@@ -152,20 +121,6 @@ mod tests {
             id: 42,
             mode: "m".into(),
             powers: vec![PowerSpan { caret: 1, end: 3 }],
-            effects: vec![
-                Effect::TargetHit {
-                    t: 0.2,
-                    x: 1.,
-                    y: 0.,
-                    target: 1,
-                },
-                Effect::Crater {
-                    t: 0.8,
-                    x: 4.,
-                    y: -1.,
-                    radius: 1.25,
-                },
-            ],
             events: vec![
                 Event::Point {
                     t: 0.1,
@@ -188,6 +143,22 @@ mod tests {
         assert_eq!(receive(&mut stream).unwrap(), Some(request));
         assert_eq!(receive(&mut stream).unwrap(), Some(response));
         assert_eq!(receive::<Request>(&mut stream).unwrap(), None);
+    }
+
+    #[test]
+    fn plot_viewport_is_independent_of_world_bounds() {
+        let mut description = serde_json::json!({
+            "notation": "y = f(x)",
+            "bounds": [-10.0, 10.0, -5.0, 5.0],
+            "examples": ["x", "x^2"]
+        });
+        let mut plot: Plot = serde_json::from_value(description.clone()).unwrap();
+        assert_eq!(plot.world, None);
+        assert_eq!(serde_json::to_value(&plot).unwrap(), description);
+
+        plot.world = Some([-15.0, 15.0, -6.0, 6.0]);
+        description["world"] = serde_json::json!(plot.world);
+        assert_eq!(serde_json::from_value::<Plot>(description).unwrap(), plot);
     }
 
     #[test]

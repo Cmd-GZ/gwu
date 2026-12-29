@@ -8,7 +8,6 @@ fn shot(events: Vec<Event>) -> Reply {
         mode: "ink".into(),
         events,
         powers: Vec::new(),
-        effects: Vec::new(),
         stop: "墨尽".into(),
     }
 }
@@ -69,6 +68,49 @@ fn preview_keeps_both_ends_of_each_segment() {
     assert!(second.starts_with("  t=6  (6, 6)\n"));
     assert!(second.ends_with("  t=16  (16, 16)\n"));
     assert!(first.lines().count() < 7 && second.lines().count() < 11);
+}
+
+#[test]
+fn join_requires_a_name_and_preserves_case_and_internal_spaces() {
+    let commands =
+        "fire ink x\njoin\njoin \t \njoin Local Room\njoin  MiXeD  Room 第 2 间  \nquit\n";
+    let mut requests = Vec::new();
+    let mut out = Vec::new();
+    dialogue(
+        commands.as_bytes(),
+        &mut out,
+        Options::default(),
+        |request| {
+            let reply = match &request {
+                Request::Rooms => Reply::Rooms {
+                    rooms: vec!["Local Room".into()],
+                },
+                Request::Join { room } => Reply::Joined {
+                    room: room.clone(),
+                    modes: vec![],
+                },
+                other => panic!("意外请求 {other:?}"),
+            };
+            requests.push(request);
+            Ok(reply)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        requests,
+        [
+            Request::Rooms,
+            Request::Join {
+                room: "Local Room".into()
+            },
+            Request::Join {
+                room: "MiXeD  Room 第 2 间".into()
+            }
+        ]
+    );
+    let output = String::from_utf8(out).unwrap();
+    assert!(output.contains("请先加入房间"));
+    assert_eq!(output.matches("命令格式有误").count(), 2);
 }
 
 #[test]

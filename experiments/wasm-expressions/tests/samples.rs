@@ -1,5 +1,5 @@
-use gwu_complex_fields::{Complex64, Stop};
-use gwu_framework::{Core, Defaults, Mode, Ruleset, SubmitError};
+use gwu_framework::{Ruleset, SubmitError};
+use gwu_roomserver::parse_real;
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 use std::path::Path;
@@ -42,10 +42,10 @@ fn batch_preserves_scalar_postfix_values_and_point_order() -> Result {
     let batch = Lab::load_samples(root(), None, &mut cache)?;
     let rules = Ruleset::only(&["normal", "lab"]);
     let points = [
-        Point { x: -19., y: 4. },
+        Point { x: -8., y: 4. },
         Point { x: 1.5, y: -2. },
         Point { x: 1.51, y: 0. },
-        Point { x: 25., y: 7. },
+        Point { x: 8., y: 7. },
         Point { x: 1.5, y: 3. },
     ];
     let room = batch.open(&rules, points.to_vec())?;
@@ -123,46 +123,36 @@ fn long_programs_preserve_point_order_and_poles_across_batch_boundaries() -> Res
 }
 
 #[test]
-fn full_batch_matches_all_513_samples_from_the_native_practice_room() -> Result {
-    let modules = gwu_roomserver::modules()?;
-    let rules = Ruleset::only(&["normal"]);
-    let origin = Complex64::new(-19., -3.5);
-    let native = modules.open(
-        &Core {
-            id: "practice".into(),
-            modes: vec![Mode::new("normal", "普通实函数", "range")],
-        },
-        &Defaults {
-            parser: Some("practice".into()),
-            packs: vec![],
-        },
-        &rules,
-        origin,
-    )?;
-    let source = "0.2*x - 6.2*sin(0.115*(x + 19))";
-    let path = native.evaluate("normal", source)?;
-    // 这条曲线无需额外细分。确认到达右边界，排除由裁边插值得出的末点。
-    assert_eq!(path.stop, Stop::ParameterLimit);
-    assert_eq!(path.samples.len(), 513);
-    assert_eq!(path.samples.last().unwrap().position.re, 25.);
-    let points = path
-        .samples
-        .iter()
-        .map(|s| Point {
-            x: s.position.re,
+fn all_513_values_match_native_real_functions_including_gaps() -> Result {
+    let points: Vec<_> = (-256..=256)
+        .map(|i| Point {
+            x: f64::from(i) / 16.,
             y: 0.,
         })
         .collect();
     let lab = Lab::load_samples(root(), None, &mut Cache::new())?;
-    let values = lab.open(&rules, points)?.evaluate("normal", source)?.value;
-    assert_eq!(values.len(), path.samples.len());
-    let base = values[0].unwrap();
-    for (sample, value) in path.samples.iter().zip(values) {
-        let y = origin.im + (value.unwrap() - base);
-        assert!(
-            (sample.position.im - y).abs() < 1e-12,
-            "Rust={sample:?}, Wasm y={y}"
+    let room = lab.open(&Ruleset::only(&["normal"]), points.clone())?;
+    for (source, gaps) in [
+        ("0.2*x - 6.2*sin(0.115*(x + 19))", 0),
+        ("(1+(2.718281828)^(-99(x-1.5)))^(-1)", 0),
+        ("1/x", 1),
+    ] {
+        let native = parse_real(source)?;
+        let values = room.evaluate("normal", source)?.value;
+        assert_eq!(values.len(), 513, "{source}");
+        assert_eq!(
+            values.iter().filter(|v| v.is_none()).count(),
+            gaps,
+            "{source}"
         );
+        for (point, value) in points.iter().zip(values) {
+            let x = point.x;
+            match (native(x), value) {
+                (Some(a), Some(b)) if (a - b).abs() < 1e-12 => (),
+                (None, None) => (),
+                (a, b) => panic!("{source}, x={x}, Rust={a:?}, Wasm={b:?}"),
+            }
+        }
     }
     Ok(())
 }
