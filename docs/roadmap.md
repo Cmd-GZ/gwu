@@ -31,7 +31,7 @@
 | 2 | 使用两种求值器分别解释同一复数常量（[运行实验](../README.md#复数轨迹) · [验收测试](../crates/complex-fields/tests/trajectories.rs)） | 在原点输入 `i`，位移场输出静止点，速度场输出沿虚轴正向的直线 |
 | 3 | 通过 Core 组合多模式并切换两份 Ruleset（[运行实验](../README.md#房间规则切换) · [验收测试](../crates/roomserver/tests/rounds.rs)） | 在某房间的 Ruleset 中禁用速度场后，提交速度场模式会被拒绝，且不影响另一房间的可用模式 |
 | 4 | 通过同一本地客户端依次访问两个房间（[运行实验](../README.md#本地双房间) · [验收测试](../crates/roomserver/tests/local.rs) · [实验记录](experiments/local-rooms.md)） | 不重新编译客户端即可完整跑通上表四组验证用例 |
-| 5 | 接入图形轨迹渲染与视口交互 | 轨迹折返时严格按采样顺序绘制，断点处不连线；调整窗口尺寸、缩放或视角后，命中判定与触发时刻保持不变 |
+| 5 | 接入图形轨迹渲染与视口交互（[运行实验](../README.md#图形客户端) · [房间测试](../crates/roomserver/tests/practice.rs) · [图形端测试](../client/godot/tests/smoke.gd) · [渲染测试](../client/godot/tests/render.gd) · [实验记录](experiments/graphical-client.md)） | 轨迹折返时严格按采样顺序绘制，断点处不连线。调整窗口尺寸、缩放或视角后，命中判定与触发时刻保持不变 |
 
 ## 原型之后的验证议题
 

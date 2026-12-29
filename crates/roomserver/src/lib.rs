@@ -3,8 +3,9 @@
 mod local;
 mod normal;
 mod pack;
+mod practice;
 
-pub use local::serve;
+pub use local::{LocalSession, local_modules, serve};
 pub const EXAMPLE_PACK: &str = pack::EXAMPLE;
 
 use gwu_complex_fields::{
@@ -12,14 +13,21 @@ use gwu_complex_fields::{
 };
 use gwu_framework::{Core, Defaults, Grammar, Mode, Registry, Room, Ruleset, Symbol};
 
-pub type Modules = Registry<Complex64, Trajectory, Unary>;
-pub type LocalRoom<'a> = Room<'a, Complex64, Trajectory, Unary>;
+pub type Modules<O = Trajectory> = Registry<Complex64, O, Unary>;
+pub type LocalRoom<'a, O = Trajectory> = Room<'a, Complex64, O, Unary>;
 
 type Field = Box<dyn Fn(Complex64) -> Complex64>;
 
 pub fn modules() -> Result<Modules, String> {
-    let mut modules = Modules::default();
-    normal::register(&mut modules)?;
+    assemble(|path, _| path)
+}
+
+// 纯数学实验只取轨迹。本地客户端还接收同一次解析给出的排版区间。
+fn assemble<O: 'static>(
+    output: fn(Trajectory, Vec<gwu_protocol::PowerSpan>) -> O,
+) -> Result<Modules<O>, String> {
+    let mut modules = Modules::<O>::default();
+    normal::register(&mut modules, output)?;
     let grammar = Grammar {
         symbols: vec![
             Symbol::new("z", "z", "复数自变量"),
@@ -35,8 +43,12 @@ pub fn modules() -> Result<Modules, String> {
         let field: Field = Box::new(parse_with(text, functions)?);
         Ok(field)
     })?;
-    modules.register_evaluator("anchor", |a, field: Field| Ok(displacement(*a, field)))?;
-    modules.register_evaluator("rk4", |a, field: Field| Ok(velocity(*a, field)))?;
+    modules.register_evaluator("anchor", move |a, field: Field| {
+        Ok(output(displacement(*a, field), vec![]))
+    })?;
+    modules.register_evaluator("rk4", move |a, field: Field| {
+        Ok(output(velocity(*a, field), vec![]))
+    })?;
     Ok(modules)
 }
 

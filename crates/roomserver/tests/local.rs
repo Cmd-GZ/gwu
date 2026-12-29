@@ -62,6 +62,32 @@ fn one_client_four_trajectories_and_no_leftover_vocabulary() {
 }
 
 #[test]
+fn practice_reports_midflight_hits_and_cuts_across_the_process_boundary() {
+    let hit = "fire normal 0.2x-6.2sin(0.115(x+19))\n";
+    let sigmoid = "fire normal (1+(2.718281828)^(-99(x-1.5)))^(-1)\n";
+    let output = client(
+        &format!("join 练习场\n{hit}{hit}{sigmoid}reset\n{hit}{sigmoid}"),
+        None,
+    )
+    .unwrap();
+    let shots: Vec<_> = output.split("轨迹 练习场#").skip(1).collect();
+    assert_eq!(shots.len(), 5);
+    for (index, shot) in shots.iter().enumerate() {
+        assert!(shot.starts_with(&format!("{}  normal ", index + 1)));
+        if matches!(index, 2 | 4) {
+            assert!(shot.contains("ObstacleHit"));
+            assert!(shot.contains("炸出弹坑"));
+        } else {
+            assert!(shot.contains("OutOfBounds"));
+            assert!(shot.contains("  t=1  (25, "));
+            assert_eq!(shot.contains("命中目标"), index != 1);
+        }
+    }
+    let craters: Vec<_> = output.lines().filter(|s| s.contains("炸出弹坑")).collect();
+    assert_eq!(craters[0], craters[1], "重置后同一个公式应炸在原处");
+}
+
+#[test]
 fn both_grammars_report_the_first_invalid_character_and_recover() {
     let over = "　".repeat(86);
     let commands = format!(

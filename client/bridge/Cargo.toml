@@ -1,0 +1,17 @@
+[package]
+name = "gwu-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# 保持主工作区只依赖房间和文本端所需的库。
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+godot = { version = "0.5.5", default-features = false, features = ["api-4-4"] }
+gwu-roomserver = { path = "../../crates/roomserver" }
+gwu-protocol = { path = "../../crates/protocol" }
+serde_json = "1"

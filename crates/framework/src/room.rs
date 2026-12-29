@@ -96,19 +96,23 @@ impl<'a, C, O, F: Clone> Room<'a, C, O, F> {
         })
     }
 
-    /// 只允许按当前模式标识提交原文。模式准入先于解析，解析失败不触发求值。
-    pub fn submit(&mut self, mode: &str, text: &str) -> Result<Receipt<O>, SubmitError> {
+    /// 只读求值和正式提交共用当前词表、模式准入和上下文。
+    pub fn evaluate(&self, mode: &str, text: &str) -> Result<O, SubmitError> {
         let active = self
             .active
             .get(mode)
             .ok_or_else(|| SubmitError::Unavailable(mode.into()))?;
         let binding = &self.bindings[mode];
+        let parsed = (binding.parse)(text, &active.functions).map_err(SubmitError::Parse)?;
+        (binding.evaluate)(&self.context, parsed).map_err(SubmitError::Evaluation)
+    }
+
+    pub fn submit(&mut self, mode: &str, text: &str) -> Result<Receipt<O>, SubmitError> {
         let id = self
             .last_id
             .checked_add(1)
             .ok_or(SubmitError::IdExhausted)?;
-        let parsed = (binding.parse)(text, &active.functions).map_err(SubmitError::Parse)?;
-        let result = (binding.evaluate)(&self.context, parsed).map_err(SubmitError::Evaluation)?;
+        let result = self.evaluate(mode, text)?;
         self.last_id = id;
         Ok(Receipt { id, result })
     }

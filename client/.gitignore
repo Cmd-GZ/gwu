@@ -1,0 +1,7 @@
+/bridge/target/
+/godot/.godot/
+/godot/native/*.so
+/godot/native/*.dylib
+/godot/native/*.dll
+/godot/export_credentials.cfg
+/build/

@@ -1,0 +1,13 @@
+[configuration]
+
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = "4.4"
+reloadable = false
+
+[libraries]
+
+linux.x86_64 = "res://native/libgwu_bridge.so"
+linux.arm64 = "res://native/libgwu_bridge.so"
+windows.x86_64 = "res://native/gwu_bridge.dll"
+macos = "res://native/libgwu_bridge.dylib"
+android.arm64 = "res://native/libgwu_bridge.android.so"

@@ -7,6 +7,8 @@ fn shot(events: Vec<Event>) -> Reply {
         id: 7,
         mode: "ink".into(),
         events,
+        powers: Vec::new(),
+        effects: Vec::new(),
         stop: "墨尽".into(),
     }
 }
@@ -87,6 +89,7 @@ fn rejected_join_preserves_room_help_and_fire_sends_verbatim_text() {
                 modes: vec![Mode {
                     id: "ink".into(),
                     title: "墨迹".into(),
+                    plot: None,
                     symbols: vec![Symbol {
                         text: "glow".into(),
                         usage: "glow[色]".into(),

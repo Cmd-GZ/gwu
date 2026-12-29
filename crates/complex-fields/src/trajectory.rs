@@ -15,11 +15,11 @@ pub struct Sample {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stop {
-    /// 已包含 t = 1 的终点。
+    /// 已包含所选参数区间的终点。固定网格中为 t = 1，练习场还会按边界裁剪。
     ParameterLimit,
     /// 初值、映射或积分中间结果出现 NaN 或无穷大。
     NonFinite,
-    /// RK4 整步与两个半步的终点差超过容差。
+    /// 整步与半步的偏差超过容差，或在采样预算内无法完成细分。
     StepMismatch,
 }
 
