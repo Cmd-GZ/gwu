@@ -4,12 +4,12 @@ use std::rc::Rc;
 
 use crate::vocabulary::{Effective, Vocabulary};
 use crate::{
-    Core, Defaults, Function, Grammar, Implementation, Mode, ModeRules, Room, Ruleset, Spelling,
+    Core, Defaults, Function, Grammar, Implementation, Mode, ModeRules, ParserTable, Room, Ruleset,
 };
 
 // 中间表示只在模块交接时擦除类型，整条轨迹的求值仍由具体模块完成。
 pub(crate) type Parse<F> = dyn Fn(&str, &BTreeMap<String, F>) -> Result<Box<dyn Any>, String>;
-type Prepare<F> = dyn Fn(&[Spelling]) -> Result<Rc<Parse<F>>, String>;
+type Prepare<F> = dyn Fn(ParserTable<'_>) -> Result<Rc<Parse<F>>, String>;
 type Evaluate<C, O, F> =
     dyn Fn(&C, Box<dyn Any>, &BTreeMap<String, Implementation<F>>) -> Result<O, String>;
 
@@ -19,10 +19,10 @@ enum Input<F> {
 }
 
 impl<F> Input<F> {
-    fn prepare(&self, spellings: &[Spelling]) -> Result<Rc<Parse<F>>, String> {
+    fn prepare(&self, table: ParserTable<'_>) -> Result<Rc<Parse<F>>, String> {
         match self {
             Self::Names(parse) => Ok(Rc::clone(parse)),
-            Self::Declared(prepare) => prepare(spellings),
+            Self::Declared(prepare) => prepare(table),
         }
     }
 }
@@ -98,7 +98,7 @@ impl<C, O, F: Clone> Registry<C, O, F> {
         &mut self,
         id: &str,
         grammar: Grammar,
-        prepare: impl Fn(&[Spelling]) -> Result<P, String> + 'static,
+        prepare: impl Fn(ParserTable<'_>) -> Result<P, String> + 'static,
     ) -> Result<(), String>
     where
         P: Fn(&str) -> Result<T, String> + 'static,
@@ -209,7 +209,7 @@ impl<C, O, F: Clone> Registry<C, O, F> {
         let full = vocabulary.filter(&ModeRules::new(&mode.id))?;
         let parse = parser
             .input
-            .prepare(&full.spellings)
+            .prepare(full.parser_table())
             .map_err(|err| format!("解析器「{parser_id}」，{err}"))?;
         Ok(Binding {
             title: mode.title.clone(),
@@ -226,7 +226,7 @@ pub(crate) struct Binding<'a, C, O, F> {
     input: &'a Input<F>,
     full: Rc<Active<F>>,
     pub evaluate: &'a Evaluate<C, O, F>,
-    pub vocabulary: Vocabulary<F>,
+    vocabulary: Vocabulary<F>,
 }
 
 pub(crate) struct Active<F> {
@@ -236,11 +236,14 @@ pub(crate) struct Active<F> {
 
 impl<C, O, F: Clone> Binding<'_, C, O, F> {
     pub fn prepare(&self, rule: &ModeRules) -> Result<Rc<Active<F>>, String> {
-        if rule.disabled_functions.is_empty() && rule.disabled_symbols.is_empty() {
+        if rule.disabled_functions.is_empty()
+            && rule.disabled_symbols.is_empty()
+            && rule.disabled_forms.is_empty()
+        {
             return Ok(Rc::clone(&self.full));
         }
         let table = self.vocabulary.filter(rule)?;
-        let parse = self.input.prepare(&table.spellings)?;
+        let parse = self.input.prepare(table.parser_table())?;
         Ok(Rc::new(Active { table, parse }))
     }
 }

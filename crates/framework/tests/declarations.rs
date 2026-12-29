@@ -1,6 +1,8 @@
+use std::{cell::RefCell, rc::Rc};
+
 use gwu_framework::{
-    Associativity, Core, Defaults, Fixity, Function, Grammar, Mode, Registry, Ruleset, Spelling,
-    Symbol,
+    Associativity, Core, Defaults, Fixity, Function, Grammar, Mode, Position, Registry, Ruleset,
+    Spelling, Symbol,
 };
 
 // 回显各层在本局能看到的内容。解析器没有实现，求值器看不到被禁用的 ID。
@@ -8,6 +10,12 @@ type Report = (Vec<Spelling>, Vec<(String, u8, usize)>);
 type Modules = Registry<(), Report, usize>;
 
 fn fixture() -> (Modules, Core, Defaults, Ruleset) {
+    observe_reserved(|_| {})
+}
+
+fn observe_reserved(
+    observe: impl Fn(&[(String, Fixity)]) + 'static,
+) -> (Modules, Core, Defaults, Ruleset) {
     let mut modules = Modules::default();
     modules
         .register_declared_parser(
@@ -16,11 +24,12 @@ fn fixture() -> (Modules, Core, Defaults, Ruleset) {
                 symbols: vec![],
                 valid_function_name: |_| true,
             },
-            |table| {
-                if table.is_empty() {
+            move |table| {
+                observe(table.reserved);
+                if table.active.is_empty() {
                     return Err("这个解析器需要非空词表".into());
                 }
-                let table = table.to_vec();
+                let table = table.active.to_vec();
                 Ok(move |_: &str| Ok(table.clone()))
             },
         )
@@ -95,6 +104,74 @@ fn shared_spelling_keeps_both_roles_and_filters_every_occurrence() {
     assert_eq!(prefix_only.result.0, full.0[..1]);
     assert_eq!(prefix_only.result.1, full.1[..1]);
     assert_eq!(other.evaluate("one", "").unwrap(), full);
+}
+
+#[test]
+fn disabling_one_minus_position_keeps_the_other_and_the_call_alias() {
+    let (mut modules, core, defaults, mut rules) = fixture();
+    modules.register_pack("pack", pack()).unwrap();
+    let mut room = modules.open(&core, &defaults, &rules, ()).unwrap();
+    let (spellings, implementations) = room.evaluate("one", "").unwrap();
+
+    rules.modes[0].disabled_forms = vec![("-".into(), Position::Prefix)];
+    room.start_round(&rules).unwrap();
+    let (active, calls) = room.evaluate("one", "").unwrap();
+    assert_eq!(active, spellings[1..]);
+    assert_eq!(calls, implementations[1..]);
+    assert_eq!(room.modes().next().unwrap().symbols, pack()[1].symbols);
+
+    rules.modes[0].disabled_forms = vec![("-".into(), Position::Infix)];
+    room.start_round(&rules).unwrap();
+    let (active, calls) = room.evaluate("one", "").unwrap();
+    assert_eq!(active, [spellings[0].clone(), spellings[2].clone()]);
+    assert_eq!(calls, implementations);
+}
+
+#[test]
+fn reserved_forms_are_lexical_only_and_prepared_once_per_round() {
+    let preparations = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&preparations);
+    let (mut modules, core, defaults, mut rules) =
+        observe_reserved(move |reserved| log.borrow_mut().push(reserved.to_vec()));
+    modules.register_pack("pack", pack()).unwrap();
+    let mut room = modules.open(&core, &defaults, &rules, ()).unwrap();
+    rules.modes[0].disabled_forms = vec![("-".into(), Position::Prefix)];
+    rules.modes[0].disabled_symbols = vec!["sub".into()];
+    room.start_round(&rules).unwrap();
+    for _ in 0..2 {
+        let (active, calls) = room.submit("one", "").unwrap().result;
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].fixity, Fixity::Infix(30, Associativity::Left));
+        assert_eq!(calls, [("subtract".into(), 2, 20)]);
+    }
+    assert_eq!(
+        preparations.borrow().as_slice(),
+        [
+            vec![],
+            vec![
+                ("-".into(), Fixity::Prefix(60)),
+                ("sub".into(), Fixity::Call)
+            ]
+        ]
+    );
+}
+
+#[test]
+fn invalid_position_in_a_later_mode_keeps_the_previous_round() {
+    let (mut modules, mut core, defaults, rules) = fixture();
+    modules.register_pack("pack", pack()).unwrap();
+    core.modes.push(Mode::new("two", "备选", "echo"));
+    let mut room = modules.open(&core, &defaults, &rules, ()).unwrap();
+    let original = room.evaluate("one", "").unwrap();
+    let mut next = Ruleset::only(&["one", "two"]);
+    next.modes[0].disabled_forms = vec![("-".into(), Position::Prefix)];
+    next.modes[1].disabled_forms = vec![("-".into(), Position::Postfix)];
+    let error = room.start_round(&next).unwrap_err();
+    for part in ["two", "-", "Postfix"] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert_eq!(room.modes().map(|m| m.id).collect::<Vec<_>>(), ["one"]);
+    assert_eq!(room.submit("one", "").unwrap().result, original);
 }
 
 #[test]

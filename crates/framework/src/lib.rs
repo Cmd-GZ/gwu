@@ -8,7 +8,8 @@ mod vocabulary;
 pub use registry::Registry;
 pub use room::{OfferedMode, Receipt, Room, SubmitError};
 pub use vocabulary::{
-    Associativity, Fixity, Function, Grammar, Implementation, ModeRules, Spelling, Symbol,
+    Associativity, Fixity, Function, Grammar, Implementation, ModeRules, ParserTable, Position,
+    Spelling, Symbol,
 };
 
 /// 每间房绑定一份 Core。同一声明可用于创建多个状态独立的房间。

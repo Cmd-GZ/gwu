@@ -18,7 +18,29 @@ pub enum Fixity {
     Circumfix(String),
 }
 
+/// 规则可以选择一种语法位置，不必复制所选运算符的优先级。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Position {
+    Atom,
+    Call,
+    Prefix,
+    Infix,
+    Postfix,
+    Circumfix,
+}
+
 impl Fixity {
+    pub fn position(&self) -> Position {
+        match self {
+            Self::Atom => Position::Atom,
+            Self::Call => Position::Call,
+            Self::Prefix(_) => Position::Prefix,
+            Self::Infix(..) => Position::Infix,
+            Self::Postfix(_) => Position::Postfix,
+            Self::Circumfix(_) => Position::Circumfix,
+        }
+    }
+
     fn accepts(&self, arity: u8) -> bool {
         match self {
             Self::Atom => arity == 0,
@@ -71,6 +93,13 @@ pub struct Spelling {
     pub fixity: Fixity,
 }
 
+/// 禁用记法仍占据词法边界，防止一个长运算符被解释成两个短运算符。
+/// 保留项只提供拼写和位置，不暴露函数 ID、实现或输入提示。
+pub struct ParserTable<'a> {
+    pub active: &'a [Spelling],
+    pub reserved: &'a [(String, Fixity)],
+}
+
 /// 求值器按稳定 ID 查找本局仍有可用记法的实现。
 #[derive(Clone, Debug)]
 pub struct Implementation<F> {
@@ -89,6 +118,7 @@ pub struct ModeRules {
     pub id: String,
     pub disabled_functions: Vec<String>,
     pub disabled_symbols: Vec<String>,
+    pub disabled_forms: Vec<(String, Position)>,
 }
 
 impl ModeRules {
@@ -97,6 +127,7 @@ impl ModeRules {
             id: id.into(),
             disabled_functions: Vec::new(),
             disabled_symbols: Vec::new(),
+            disabled_forms: Vec::new(),
         }
     }
 }
@@ -114,7 +145,17 @@ pub(crate) struct Effective<F> {
     // 旧接口只接受未指定位置的具名一元函数。
     pub functions: BTreeMap<String, F>,
     pub spellings: Vec<Spelling>,
+    pub reserved: Vec<(String, Fixity)>,
     pub by_id: BTreeMap<String, Implementation<F>>,
+}
+
+impl<F> Effective<F> {
+    pub fn parser_table(&self) -> ParserTable<'_> {
+        ParserTable {
+            active: &self.spellings,
+            reserved: &self.reserved,
+        }
+    }
 }
 
 impl<F: Clone> Vocabulary<F> {
@@ -201,6 +242,8 @@ impl<F: Clone> Vocabulary<F> {
         let mut ids: BTreeSet<_> = rules.disabled_functions.iter().collect();
         let names: BTreeSet<_> = rules.disabled_symbols.iter().collect();
         let mut unknown = names.clone();
+        let forms: BTreeSet<_> = rules.disabled_forms.iter().map(|(s, p)| (s, *p)).collect();
+        let mut unknown_forms = forms.clone();
         for symbol in &self.builtins {
             if names.contains(&symbol.text) {
                 return Err(format!("不能禁用基础语法记法「{}」", symbol.text));
@@ -210,6 +253,7 @@ impl<F: Clone> Vocabulary<F> {
         let mut symbols = self.builtins.clone();
         let mut functions = BTreeMap::new();
         let mut spellings = Vec::new();
+        let mut reserved = Vec::new();
         let mut by_id = BTreeMap::new();
         for function in &self.functions {
             let disabled = ids.remove(&function.id);
@@ -217,7 +261,15 @@ impl<F: Clone> Vocabulary<F> {
             for symbol in &function.symbols {
                 // 即使按 ID 禁用了函数，也要识别同时被禁用的别名。
                 unknown.remove(&symbol.text);
-                if names.contains(&symbol.text) || disabled {
+                let blocked = symbol.fixity.as_ref().is_some_and(|fixity| {
+                    let key = (&symbol.text, fixity.position());
+                    unknown_forms.remove(&key);
+                    forms.contains(&key)
+                });
+                if names.contains(&symbol.text) || disabled || blocked {
+                    if let Some(fixity) = &symbol.fixity {
+                        reserved.push((symbol.text.clone(), fixity.clone()));
+                    }
                     continue;
                 }
                 symbols.push(symbol.clone());
@@ -252,10 +304,14 @@ impl<F: Clone> Vocabulary<F> {
         if let Some(text) = unknown.first() {
             return Err(format!("无法禁用未知记法「{text}」"));
         }
+        if let Some((text, position)) = unknown_forms.first() {
+            return Err(format!("无法禁用未知记法「{text}」的 {position:?} 位置"));
+        }
         Ok(Effective {
             symbols,
             functions,
             spellings,
+            reserved,
             by_id,
         })
     }
