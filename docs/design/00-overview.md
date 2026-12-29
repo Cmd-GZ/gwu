@@ -63,5 +63,6 @@ GWU 的核心约束是：**每个 `RoomServer` 实例在运行期间只装载一
 | [ADR 0003](../decisions/0003-expression-formats.md) | 解析器与求值器自行约定中间表示 | 已采纳 |
 | [ADR 0004](../decisions/0004-adapters.md) | 通过显式转接模块连接不同的中间表示 | 提案 |
 | [ADR 0005](../decisions/0005-declarative-core.md) | 是否要求所有 Core 保持纯声明式 | 提案 |
+| [ADR 0006](../decisions/0006-wasm-modules.md) | 跨语言开发与可执行模块的 WebAssembly 交付边界 | 已采纳 |
 
 原始架构推导与复数玩法数学笔记保存在 [GWU 架构设计备忘录](../notes/gwu-architecture.md) 与 [GWX 复数轨迹数学笔记](../notes/gwx-complex-modes.md) 中。若备忘录中同时列出了多种备选方案，以本表及各 ADR 的现行结论为准。

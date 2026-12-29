@@ -11,6 +11,8 @@ Graphwar Universe (GWU) 是一个以数学函数弹道对战游戏 [Graphwar](ht
 
 [开发路线](docs/roadmap.md)的五个原型阶段已在本地跑通。现在可以在暗色图形客户端里输入公式、预览轨迹、发射和重播，也可以用[文本客户端](#本地双房间)检查完整点列。练习场提供圆形障碍与目标，A、B 两间实验房提供普通实函数、复数位移场和复数速度场。当前只支持单个本地玩家，尚未实现联机、完整对局或旧版本兼容。
 
+当前开发重点是[跨语言模块的 Wasm 交付边界](docs/decisions/0006-wasm-modules.md)。独立的[乘方实验](experiments/wasm-powers/README.md)已用 Rust 房间调用 Haskell 解析器和 C 求值器。图形端及 A、B、练习场仍使用原生模块，运行它们无需安装 Haskell 工具链。
+
 ![练习场中的青色虚线绕过四个圆形障碍，穿过右上方红色目标](docs/experiments/practice.png)
 
 ## 本地运行
@@ -127,9 +129,11 @@ cargo run -p gwu-roomserver -- rules
 
 [房间](crates/framework/src/room.rs)按本局允许的模式 ID 受理表达式，从自己的状态读取发射点。每个房间独立编号，拒绝请求不占用编号。切换 Ruleset 时先检查新规则，全部通过后再替换生效表。函数包中的一元复函数可以有多个名字，按函数 ID 禁用时会移除全部别名。按记法禁用时仍可用其他名字调用。可见记法和实际能调用的函数由[同一次筛选](crates/framework/src/vocabulary.rs)产生。
 
-这套验证使用同一进程内的可信、无状态模块。默认清单与 Core 暂用 Rust 数据结构表示。模块发现、第三方代码隔离和跨语言接口仍待验证。
+这套验证使用同一进程内的可信、无状态模块。默认清单与 Core 暂用 Rust 数据结构表示。模块发现、第三方上传隔离和正式跨语言接口仍待验证。
 
 ### 验证
+
+跨语言实验有独立的 Cargo 工作区和测试，需先[构建两个 Wasm 模块](experiments/wasm-powers/README.md)。下方的根工作区命令仅覆盖原生实现。
 
 运行 `cargo test --workspace --locked` 可检查[乘方分组](crates/roomserver/examples/powers/tests.rs)、[复数轨迹](crates/complex-fields/tests/trajectories.rs)、[函数调用](crates/complex-fields/tests/functions.rs)、[模块绑定](crates/framework/tests/bindings.rs)、[房间规则隔离](crates/roomserver/tests/rounds.rs)与[双房间会话](crates/roomserver/tests/local.rs)。用 `cargo test -p gwu-complex-fields --test trajectories -- --nocapture --test-threads=1` 查看各用例相对解析解的最大位置误差。运行 `cargo run -p gwu-roomserver` 可查看 RoomServer 版本号。
 

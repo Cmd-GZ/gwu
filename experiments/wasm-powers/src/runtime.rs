@@ -1,0 +1,189 @@
+//! 单进程、单引擎实验。缓存只持有只读代码，每次调用都有新的线性内存和燃料。
+use std::{collections::BTreeMap, rc::Rc};
+use wasmi::{
+    Caller, CompilationMode, Config, Engine, Error, Linker, Module, Store, StoreLimits,
+    StoreLimitsBuilder, ValType::I32,
+};
+
+#[cfg(test)]
+#[path = "runtime_tests.rs"]
+mod tests;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub const MAX_MODULE: usize = 8 * 1024 * 1024;
+const CAPACITY: usize = 2048;
+const WASI: &str = "wasi_snapshot_preview1";
+
+pub struct Cache {
+    engine: Engine,
+    entries: BTreeMap<Vec<u8>, Rc<Code>>,
+}
+
+struct Code {
+    module: Module,
+    linker: Linker<StoreLimits>,
+}
+
+#[derive(Clone)]
+pub struct Guest {
+    code: Rc<Code>,
+    entry: &'static str,
+}
+
+impl Cache {
+    pub fn new() -> Self {
+        let mut config = Config::default();
+        config
+            .compilation_mode(CompilationMode::Eager)
+            .consume_fuel(true)
+            .allow_start_fn(false)
+            .wasm_multi_memory(false);
+        Self {
+            engine: Engine::new(&config),
+            entries: BTreeMap::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn bind(&mut self, bytes: &[u8], entry: &'static str) -> Result<Guest> {
+        if bytes.len() > MAX_MODULE {
+            return Err("单个模块超过 8 MiB".into());
+        }
+        // 样本很少，直接用完整字节判等。模块名、路径、房间号都不决定代码身份。
+        let cached = self.entries.get(bytes);
+        let code = if let Some(code) = cached {
+            Rc::clone(code)
+        } else {
+            let module = Module::new(&self.engine, bytes)?;
+            let linker = restricted_linker(&module)?;
+            Rc::new(Code { module, linker })
+        };
+        // 命中代码缓存也要检查本次所需的角色、格式版本和签名。
+        let export = code.module.get_export(entry);
+        let func = export.as_ref().and_then(|item| item.func());
+        if !func.is_some_and(|f| f.params() == [I32; 4] && f.results() == [I32]) {
+            return Err(format!("模块缺少兼容的入口 {entry}").into());
+        }
+        let guest = Guest { code, entry };
+        if cached.is_none() {
+            // 在开房前验证导入项、内存限制、初始化和分配接口。
+            guest.instantiate()?;
+            self.entries
+                .insert(bytes.to_owned(), Rc::clone(&guest.code));
+        }
+        Ok(guest)
+    }
+}
+
+type Session = Store<StoreLimits>;
+
+impl Guest {
+    fn instantiate(&self) -> Result<(Session, wasmi::Instance)> {
+        let limits = StoreLimitsBuilder::new()
+            .memory_size(32 * 1024 * 1024)
+            .memories(1)
+            .tables(1)
+            .table_elements(65536)
+            .trap_on_grow_failure(true)
+            .build();
+        let mut store = Store::new(self.code.module.engine(), limits);
+        store.limiter(|limits| limits);
+        store.set_fuel(20_000_000)?;
+        let instance = self
+            .code
+            .linker
+            .instantiate_and_start(&mut store, &self.code.module)?;
+        instance.get_memory(&store, "memory").ok_or("缺少 memory")?;
+        instance.get_typed_func::<i32, i32>(&store, "malloc")?;
+        instance
+            .get_typed_func::<(), ()>(&store, "_initialize")?
+            .call(&mut store, ())?;
+        Ok((store, instance))
+    }
+
+    pub fn call(&self, input: &str, option: i32) -> Result<String> {
+        if input.len() > CAPACITY {
+            return Err("输入超过模块缓冲区".into());
+        }
+        let (mut store, instance) = self.instantiate()?;
+        let memory = instance.get_memory(&store, "memory").ok_or("缺少 memory")?;
+        let alloc = instance.get_typed_func::<i32, i32>(&store, "malloc")?;
+        let run = instance.get_typed_func::<(i32, i32, i32, i32), i32>(&store, self.entry)?;
+        let ptr = alloc.call(&mut store, CAPACITY as i32)?;
+        if ptr <= 0 || (ptr as usize) > memory.data_size(&store).saturating_sub(CAPACITY) {
+            return Err("模块缓冲区地址无效".into());
+        }
+        memory.write(&mut store, ptr as usize, input.as_bytes())?;
+        let args = (ptr, input.len() as i32, CAPACITY as i32, option);
+        let len = run.call(&mut store, args)?;
+        let size = len.unsigned_abs() as usize;
+        if !(1..=CAPACITY).contains(&size) {
+            return Err("模块返回的长度无效".into());
+        }
+        let mut reply = vec![0; size];
+        memory.read(&store, ptr as usize, &mut reply)?;
+        let reply = String::from_utf8(reply)?;
+        if len < 0 {
+            return Err(reply.into());
+        }
+        Ok(reply)
+    }
+}
+
+// 两个纯计算样本只需要空环境和固定时钟。标准库可能链接其他符号，
+// 但一旦实际调用便中止。这里没有接入宿主的文件、网络或标准输入输出。
+fn restricted_linker(module: &Module) -> Result<Linker<StoreLimits>> {
+    let mut linker = Linker::new(module.engine());
+    linker.func_wrap(
+        WASI,
+        "environ_sizes_get",
+        |mut caller: Caller<'_, StoreLimits>, a: i32, b: i32| {
+            write_zero(&mut caller, a, &[0; 4])?;
+            write_zero(&mut caller, b, &[0; 4])
+        },
+    )?;
+    linker.func_wrap(WASI, "environ_get", |_: i32, _: i32| 0_i32)?;
+    linker.func_wrap(
+        WASI,
+        "clock_time_get",
+        |mut caller: Caller<'_, StoreLimits>, _: i32, _: i64, ptr: i32| {
+            write_zero(&mut caller, ptr, &[0; 8])
+        },
+    )?;
+    for import in module.imports() {
+        let name = import.name();
+        if import.module() != WASI {
+            return Err(format!("不支持导入 {}.{name}", import.module()).into());
+        }
+        match name {
+            "environ_sizes_get" | "environ_get" | "clock_time_get" => continue,
+            "proc_exit" | "poll_oneoff" => {}
+            _ if name.starts_with("fd_") || name.starts_with("path_") => {}
+            _ => return Err(format!("不支持导入 {WASI}.{name}").into()),
+        }
+        let ty = import.ty().func().ok_or("只允许导入函数")?;
+        let message = format!("禁止调用 {WASI}.{name}");
+        linker.func_new(WASI, name, ty.clone(), move |_, _, _| {
+            Err(Error::new(message.clone()))
+        })?;
+    }
+    Ok(linker)
+}
+
+fn write_zero(
+    caller: &mut Caller<'_, StoreLimits>,
+    ptr: i32,
+    bytes: &[u8],
+) -> std::result::Result<i32, Error> {
+    let memory = caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| Error::new("缺少 memory"))?;
+    memory
+        .write(caller, ptr as usize, bytes)
+        .map_err(|_| Error::new("WASI 写入越界"))?;
+    Ok(0)
+}
