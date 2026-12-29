@@ -6,20 +6,51 @@ pub const MAX_POINTS: usize = 513;
 const CAPACITY: usize = 64 * 1024;
 const RECORD: usize = 9;
 // 每批最多执行这么多次后缀指令，另受宿主燃料限制。
-// 最长程序有 512 条指令，因此每次提交至多拆成 17 批。
+// 最长程序有 512 条指令，因此单个点列至多拆成 17 批。
 const MAX_OPERATIONS: usize = 16_384;
 
-pub fn bind(
-    modules: &mut Modules<Vec<Point>, Vec<Option<f64>>>,
+pub fn bind<C, V>(
+    modules: &mut Modules<C, V>,
     id: &str,
     guest: Guest,
+    run: impl Fn(&C, &Sampler<'_>) -> Result<V, String> + 'static,
 ) -> Result<(), String> {
     if guest.call("", 2).map_err(|e| e.to_string())? != "samples/v1" {
         return Err("求值模块不支持 samples/v1".into());
     }
-    pipeline::evaluator(modules, id, move |points, program| {
-        // 只解析和绑定一次。根据程序长度预先分批，某批失败时整次提交失败。
-        let batch_size = MAX_OPERATIONS / program.split(' ').count();
+    pipeline::evaluator(modules, id, move |context, program| {
+        let sampler = Sampler {
+            guest: &guest,
+            program,
+            batch_size: MAX_OPERATIONS / program.split(' ').count(),
+        };
+        run(context, &sampler)
+    })
+}
+
+pub fn validate(points: &[Point]) -> Result<(), String> {
+    if !(1..=MAX_POINTS).contains(&points.len()) {
+        return Err(format!("每次需要 1 到 {MAX_POINTS} 个求值点"));
+    }
+    points.iter().try_for_each(Point::validate)
+}
+
+/// 借用当前提交已绑定的程序。调用者只决定取哪些点，不持有 Wasm 实例。
+pub struct Sampler<'a> {
+    guest: &'a Guest,
+    program: &'a str,
+    batch_size: usize,
+}
+
+impl Sampler<'_> {
+    /// 接受 1 至 513 个有限坐标。数学上的缺失值为 None，模块错误返回 Err。
+    pub fn sample(&self, points: &[Point]) -> Result<Vec<Option<f64>>, String> {
+        validate(points)?;
+        let Self {
+            guest,
+            program,
+            batch_size,
+        } = *self;
         let mut values = Vec::with_capacity(points.len());
         let mut request = Vec::with_capacity(4 + batch_size.min(points.len()) * 16 + program.len());
         for chunk in points.chunks(batch_size) {
@@ -36,7 +67,7 @@ pub fn bind(
             decode(&reply, chunk.len(), &mut values)?;
         }
         Ok(values)
-    })
+    }
 }
 
 fn decode(reply: &[u8], count: usize, values: &mut Vec<Option<f64>>) -> Result<(), String> {

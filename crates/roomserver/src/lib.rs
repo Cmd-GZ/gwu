@@ -3,7 +3,7 @@
 mod local;
 mod normal;
 mod pack;
-mod practice;
+pub mod practice;
 
 pub use local::{LocalSession, local_modules, serve};
 pub const EXAMPLE_PACK: &str = pack::EXAMPLE;

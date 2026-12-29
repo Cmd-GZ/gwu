@@ -5,6 +5,7 @@ mod pipeline;
 mod samples;
 mod sites;
 
+pub use samples::Sampler;
 pub use sites::Site;
 
 use gwu_framework::{Core, Defaults, Registry, Room, Ruleset};
@@ -27,7 +28,7 @@ pub struct Answer<V = f64> {
 
 type Modules<C, V> = Registry<C, Answer<V>, String>;
 
-/// C 是开房时选定的求值点，V 是每次提交返回的数值或点列。
+/// C 是开房时选定的上下文，V 是每次提交返回的数值、点列或轨迹。
 pub struct Lab<C = Point, V = f64> {
     registry: Modules<C, V>,
     core: Core,
@@ -45,14 +46,30 @@ impl Lab {
         lock: Option<&Path>,
         cache: &mut Cache,
     ) -> Result<SampleLab, String> {
-        manifest::load(root, lock, cache, samples::bind)
+        manifest::load::<Vec<Point>, _>(root, lock, cache, |modules, id, guest| {
+            samples::bind(modules, id, guest, |points, f| f.sample(points))
+        })
     }
 
+    /// 每次提交完成一次解析和绑定，取样算法可在本次提交中多次求值。
+    pub fn load_with_sampler<V: 'static>(
+        root: &Path,
+        lock: Option<&Path>,
+        cache: &mut Cache,
+        compute: fn(Point, &Sampler<'_>) -> Result<V, String>,
+    ) -> Result<Lab<Point, V>, String> {
+        manifest::load(root, lock, cache, |modules, id, guest| {
+            samples::bind(modules, id, guest, move |point, f| compute(*point, f))
+        })
+    }
+}
+
+impl<V> Lab<Point, V> {
     pub fn open(
         &self,
         rules: &Ruleset,
         point: Point,
-    ) -> Result<Room<'_, Point, Answer, String>, String> {
+    ) -> Result<Room<'_, Point, Answer<V>, String>, String> {
         point.validate()?;
         self.open_with(rules, point)
     }
@@ -74,12 +91,7 @@ pub type SampleRoom<'a> = Room<'a, Vec<Point>, Answer<Vec<Option<f64>>>, String>
 
 impl SampleLab {
     pub fn open(&self, rules: &Ruleset, points: Vec<Point>) -> Result<SampleRoom<'_>, String> {
-        if !(1..=samples::MAX_POINTS).contains(&points.len()) {
-            return Err(format!("每次需要 1 到 {} 个求值点", samples::MAX_POINTS));
-        }
-        for point in &points {
-            point.validate()?;
-        }
+        samples::validate(&points)?;
         self.open_with(rules, points)
     }
 }

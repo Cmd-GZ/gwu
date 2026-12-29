@@ -174,13 +174,11 @@ fn unique<'a>(kind: &str, names: impl Iterator<Item = &'a str>) -> Result<(), St
     Ok(())
 }
 
-type BindEvaluator<C, V> = fn(&mut Modules<C, V>, &str, Guest) -> Result<(), String>;
-
 pub fn load<C, V>(
     root: &Path,
     lock: Option<&Path>,
     cache: &mut Cache,
-    bind: BindEvaluator<C, V>,
+    bind: impl Fn(&mut Modules<C, V>, &str, Guest) -> Result<(), String>,
 ) -> Result<Lab<C, V>, String> {
     let root = root
         .canonicalize()

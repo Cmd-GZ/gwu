@@ -3,16 +3,18 @@
 use gwu_complex_fields::{Complex64, Sample, Stop, Trajectory};
 use gwu_framework::{Core, Defaults, Mode, Ruleset};
 use gwu_protocol::{Disc, Effect, Plot};
+use std::{cell::OnceCell, collections::HashMap};
 
 use crate::{LocalRoom, Modules};
 
 pub const NAME: &str = "练习场";
-const ORIGIN: Complex64 = Complex64::new(-19.0, -3.5);
+pub const ORIGIN: Complex64 = Complex64::new(-19.0, -3.5);
 const BOUNDS: [f64; 4] = [-25.0, 25.0, -15.0, 15.0];
 const STEPS: usize = 512;
 const MAX_SEGMENTS: usize = 8192;
 const MAX_REFINEMENTS: usize = 20;
 const CHORD_ERROR: f64 = 0.0005;
+const PROBE: f64 = 1. - std::f64::consts::FRAC_1_SQRT_2;
 const CRATER_RADIUS: f64 = 1.25;
 
 pub fn open<O>(modules: &Modules<O>) -> Result<LocalRoom<'_, O>, String> {
@@ -80,6 +82,69 @@ impl Arena {
     }
 }
 
+fn step_t(step: usize) -> f64 {
+    step as f64 / STEPS as f64
+}
+
+fn probe_t(start: f64, end: f64) -> f64 {
+    start + (end - start) * PROBE
+}
+
+fn x_at(origin: Complex64, t: f64) -> f64 {
+    origin.re + (BOUNDS[1] - origin.re) * t
+}
+
+/// 批量求值器按输入顺序返回每个 x 的函数值，未定义或非有限值视为缺失。
+/// 只预取初始网格上的候选点。是否接受、细分或裁边，仍由原生轨迹逻辑决定。
+pub fn trace_batched(
+    origin: Complex64,
+    evaluate: impl Fn(&[f64]) -> Result<Vec<Option<f64>>, String>,
+) -> Result<Trajectory, String> {
+    let checked = |xs: &[f64]| {
+        let values = evaluate(xs)?;
+        if values.len() != xs.len() {
+            return Err(format!(
+                "批量求值需要 {} 个结果，收到 {} 个",
+                xs.len(),
+                values.len()
+            ));
+        }
+        Ok(values)
+    };
+
+    let mut points = Vec::with_capacity(3 * STEPS + 1);
+    points.push(origin.re);
+    for step in 1..=STEPS {
+        let (a, b) = (step_t(step - 1), step_t(step));
+        points.extend([probe_t(a, b), a.midpoint(b), b].map(|t| x_at(origin, t)));
+    }
+    // 仅复用二进制完全相同的横坐标，不能用相邻粗网格点代替细分位置。
+    let mut coarse = HashMap::with_capacity(points.len());
+    for xs in points.chunks(513) {
+        coarse.extend(xs.iter().map(|x| x.to_bits()).zip(checked(xs)?));
+    }
+
+    // trace 只区分有值与无值。单点补算失败后停止回调，丢弃整条轨迹并返回原错。
+    let failure = OnceCell::new();
+    let path = trace(origin, |x| {
+        if failure.get().is_some() {
+            return None;
+        }
+        let value = match coarse.get(&x.to_bits()) {
+            Some(&value) => value,
+            None => match checked(&[x]) {
+                Ok(values) => values[0],
+                Err(error) => {
+                    failure.get_or_init(|| error);
+                    return None;
+                }
+            },
+        };
+        value.filter(|y| y.is_finite())
+    });
+    failure.into_inner().map_or(Ok(path), Err)
+}
+
 /// 从发射点向右前进。以 512 等分为起点，在世界坐标中检查弦与曲线的偏差。
 pub fn trace(origin: Complex64, f: impl Fn(f64) -> Option<f64>) -> Trajectory {
     let mut path = Trajectory {
@@ -94,7 +159,7 @@ pub fn trace(origin: Complex64, f: impl Fn(f64) -> Option<f64>) -> Trajectory {
         position: origin,
     });
     let at = |t: f64| {
-        let x = origin.re + (BOUNDS[1] - origin.re) * t;
+        let x = x_at(origin, t);
         let y = origin.im + (f(x)? - base);
         y.is_finite().then_some(Sample {
             t,
@@ -103,7 +168,7 @@ pub fn trace(origin: Complex64, f: impl Fn(f64) -> Option<f64>) -> Trajectory {
     };
     path.stop = Stop::ParameterLimit;
     for step in 1..=STEPS {
-        let t = step as f64 / STEPS as f64;
+        let t = step_t(step);
         match advance(&mut path.samples, &at, t, at(t), MAX_REFINEMENTS) {
             Ok(true) => break, // 已裁到边界
             Ok(false) => (),
@@ -141,8 +206,7 @@ fn advance(
         if (edge != y1 || small) && (ym - y0.midpoint(y1)).abs() <= tolerance {
             // 对称 S 形和整周期正弦在中点也会穿过弦。接受直线或裁边前，
             // 再检查一个与等分网格错开的位置。若失败，保留该点继续细分。
-            const PROBE: f64 = 1. - std::f64::consts::FRAC_1_SQRT_2;
-            split_t = last.t + (end_t - last.t) * PROBE;
+            split_t = probe_t(last.t, end_t);
             split = at(split_t);
             if split.as_ref().is_some_and(|p| {
                 let y = p.position.im;
@@ -285,6 +349,57 @@ impl Arena {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batched_trace_matches_native_points_and_stops() {
+        let compare = |f: fn(f64) -> f64| {
+            let calls = std::cell::Cell::new(0);
+            let actual = trace_batched(ORIGIN, |xs| {
+                assert!((1..=513).contains(&xs.len()));
+                calls.set(calls.get() + 1);
+                Ok(xs.iter().map(|&x| Some(f(x))).collect())
+            })
+            .unwrap();
+            let expected = trace(ORIGIN, |x| Some(f(x)).filter(|y| y.is_finite()));
+            assert_eq!(actual.stop, expected.stop);
+            let bits = |s: &Sample| {
+                (
+                    s.t.to_bits(),
+                    s.position.re.to_bits(),
+                    s.position.im.to_bits(),
+                )
+            };
+            assert!(
+                actual
+                    .samples
+                    .iter()
+                    .map(bits)
+                    .eq(expected.samples.iter().map(bits))
+            );
+            calls.get()
+        };
+        assert_eq!(compare(|x| 0.2 * x - 6.2 * (0.115 * (x + 19.)).sin()), 3);
+        assert!(compare(|x| 20. / (1. + (-500. * (x - 1.49609375)).exp())) > 3);
+        compare(|x| if x > -18.98 { f64::NAN } else { 0. });
+        compare(|_| f64::INFINITY);
+    }
+
+    #[test]
+    fn batched_trace_rejects_bad_counts_and_propagates_refinement_errors() {
+        assert!(trace_batched(ORIGIN, |_| Ok(vec![])).is_err());
+        for failure in [Ok(vec![None, None]), Err("细分求值失败".into())] {
+            let error = trace_batched(ORIGIN, |xs| {
+                if xs.len() == 1 {
+                    return failure.clone();
+                }
+                Ok(xs.iter().map(|x| Some(x * x)).collect())
+            })
+            .unwrap_err();
+            if let Err(reason) = failure {
+                assert_eq!(error, reason);
+            }
+        }
+    }
 
     #[test]
     fn refinement_has_a_budget_and_never_spans_an_undefined_midpoint() {

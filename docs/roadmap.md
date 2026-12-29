@@ -46,7 +46,7 @@
 
 在第 2 至 4 步持续分别记录首次装配、再次开房、规则切换、单模块替换与单次提交的成本。先复用单个模块，再依据测量决定是否需要磁盘缓存、整套组合预编译或实例池。
 
-[实数词表实验](../experiments/wasm-expressions/README.md)已跑通第 2、3 步的本地样例，并开始第 4 步。[原生对照](../experiments/wasm-expressions/tests/native_parity.rs)已覆盖练习场的部分有效输入、无效起点和报错位置。另有[乘方排版区间](../experiments/wasm-expressions/tests/site_parity.rs)和[批量求值](../experiments/wasm-expressions/tests/samples.rs)的对照样例。默认实现仍保留，切换前还需核对完整输入范围和整条弹道。
+[实数词表实验](../experiments/wasm-expressions/README.md)已跑通第 2、3 步的本地样例，并开始第 4 步。[原生对照](../experiments/wasm-expressions/tests/native_parity.rs)已覆盖练习场的部分有效输入、无效起点和报错位置。另有[乘方排版区间](../experiments/wasm-expressions/tests/site_parity.rs)、[批量求值](../experiments/wasm-expressions/tests/samples.rs)和[整条弹道及碰撞](../experiments/wasm-expressions/tests/practice_parity.rs)的对照样例。切换默认实现前还需划定共同语法范围，核对诊断差异和目标平台开销。
 
 ## 原型之后的验证议题
 
