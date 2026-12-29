@@ -1,7 +1,9 @@
 //! 测试与测量只修改各自的临时副本。
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[path = "scratch.rs"]
+mod scratch;
 
 use serde_json::Value;
 
@@ -11,11 +13,7 @@ pub struct Directory(pub PathBuf);
 
 impl Directory {
     pub fn copy() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let suffix = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("gwu-bundle-{}-{suffix}", std::process::id()));
-        fs::create_dir(&path).unwrap();
-        let dir = Self(path);
+        let dir = Self(scratch::create());
         fs::create_dir_all(dir.0.join("target/guests")).unwrap();
         for file in [
             "core.json",

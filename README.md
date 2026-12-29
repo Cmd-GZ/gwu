@@ -63,6 +63,8 @@ cargo test --manifest-path experiments/Cargo.toml --locked -p gwu-wasm-host
 
 [Wasm 房间](experiments/wasm-room/README.md)可以从两份 JSON 声明装入 C 语言的向量写入与定时任务、Haskell 的命令模块。无需加载表达式模块。按说明生成客体后可以运行 `stdio`，在保持连接时观察主动更新，再更改默认任务或用锁文件复现原来的选择。
 
+如果只想验证框架与模块能否分开，安装 Python 3.11 或更新版本及 `wasm32-wasi-ghc` 和 `wasm32-wasi-clang` 后运行 `python3 tools/check-isolation.py --wasm`。脚本先测公共三包，再只加 `wasm-host` 和 `wasm-room`，从源码构建客体，测试原生和跨语言实现能否接收同一组客户端消息。这一步在临时副本中让 Cargo 移除无关实验的锁定条目，核对剩下的外部依赖和原锁一致后再用 `--locked` 测试。
+
 [乘方](experiments/wasm-powers/README.md)与[实数词表](experiments/wasm-expressions/README.md)另行验证 Haskell 解析和 C 求值。完整实验测试需先准备 `wasm32-wasi-ghc` 和 `wasm32-wasi-clang`。缺失 Wasm 产物时相关测试会失败。
 
 ```sh

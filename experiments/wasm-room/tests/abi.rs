@@ -1,5 +1,8 @@
 //! 只用本地 WAT 样本检查装配和响应边界，不需要编译示例客体。
-use std::{fs, path::PathBuf, time::SystemTime};
+use std::{fs, path::PathBuf};
+
+#[path = "../support/scratch.rs"]
+mod scratch;
 
 use gwu_protocol::{Reply, Request};
 use gwu_wasm_host::Cache;
@@ -43,13 +46,7 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("gwu-abi-{}-{stamp}", std::process::id()));
-        fs::create_dir(&path).unwrap();
-        let dir = Self(path);
+        let dir = Self(scratch::create());
         dir.write(
             "core.json",
             r#"{
@@ -90,6 +87,48 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn records_need_field_names_even_inside_a_declaration_or_lock() -> Result<(), String> {
+    let dir = Fixture::new();
+    let mut cache = Cache::new();
+    let lock = dir.0.join("locked.json");
+    let original = Bundle::load(&dir.0, None, &mut cache)?;
+    dir.write("locked.json", original.snapshot());
+    for (file, field, order) in [
+        ("core.json", "/state", "format initial"),
+        ("core.json", "/actions/0", "id input output preview steps"),
+        ("core.json", "/tasks/0", "stream source output"),
+        ("catalog.json", "/modules/0", "id source"),
+        ("catalog.json", "/modules/0/source", "file sha256"),
+        ("locked.json", "/core", "version id state actions tasks"),
+        ("locked.json", "/modules/0/source", "file sha256"),
+    ] {
+        let text = fs::read(dir.0.join(file)).unwrap();
+        let mut doc: Value = serde_json::from_slice(&text).unwrap();
+        let row = doc.pointer_mut(field).unwrap();
+        *row = Value::Array(
+            order
+                .split_whitespace()
+                .map(|name| row[name].clone())
+                .collect(),
+        );
+        dir.write(file, doc.to_string());
+        let pinned = (file == "locked.json").then_some(lock.as_path());
+        let why = Bundle::load(&dir.0, pinned, &mut cache).err().expect(field);
+        assert!(why.contains("JSON 对象"), "{field} {why}");
+        dir.write(file, text);
+    }
+    let catalog = fs::read_to_string(dir.0.join("catalog.json")).unwrap();
+    for invalid in [
+        catalog.replace(r#""modules":"#, r#""defaults":[["x","step"]],"modules":"#),
+        catalog.replace(r#""id":"step""#, r#""id":"step","id":"step""#),
+    ] {
+        dir.write("catalog.json", invalid);
+        assert!(Bundle::load(&dir.0, None, &mut cache).is_err());
+    }
+    Ok(())
 }
 
 #[test]

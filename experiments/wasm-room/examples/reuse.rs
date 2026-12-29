@@ -13,7 +13,7 @@ mod demo;
 use demo::{Directory, ROOT};
 
 const N: usize = 11;
-const LABELS: [&str; 8] = [
+const LABELS: [&str; 10] = [
     "冷装配并开房",
     "同代码重新装配并开房",
     "复用绑定直接开房",
@@ -22,6 +22,8 @@ const LABELS: [&str; 8] = [
     "提交向量（C）",
     "提交命令（Haskell → C）",
     "推进一拍（C）",
+    "回收旧任务",
+    "回收余下代码",
 ];
 
 fn main() -> Result<(), String> {
@@ -98,6 +100,15 @@ fn main() -> Result<(), String> {
         take(7, start, &cache);
         assert_eq!(updates.len(), 1);
         assert_eq!(session.room().state(), &json!([-2, 3]));
+
+        drop((cold, warm, session, bundle, reloaded));
+        let start = Instant::now();
+        assert_eq!(cache.discard_unused(), 1);
+        take(8, start, &cache);
+        drop((swapped, changed));
+        let start = Instant::now();
+        assert_eq!(cache.discard_unused(), 3);
+        take(9, start, &cache);
     }
     println!("各阶段各测 {N} 次，报告中位数。每轮从空引擎代码缓存开始。");
     println!("阶段\t中位耗时\t缓存条目\t缓存原始字节");

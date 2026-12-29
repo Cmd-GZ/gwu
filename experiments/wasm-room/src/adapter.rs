@@ -1,5 +1,6 @@
 //! 在 buffer/v1 上试验 room-json/v1。所有可提交的状态变化都经过 Change。
 use gwu_framework::{Change, Interface, Module, Task};
+use gwu_protocol::json;
 use gwu_wasm_host::{Cache, Guest};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -76,8 +77,8 @@ impl Adapter {
             .guest
             .call_bytes(&request, split as i32, BUFFER)
             .map_err(|e| format!("模块「{}」，{e}", self.id))?;
-        let reply: Reply = gwu_protocol::decode(&bytes)
-            .map_err(|e| format!("模块「{}」返回无效结果，{e}", self.id))?;
+        let reply: Reply =
+            json::decode(&bytes).map_err(|e| format!("模块「{}」返回无效结果，{e}", self.id))?;
         if let Some(next) = &reply.next {
             encode_state(next).map_err(|e| format!("模块「{}」，{e}", self.id))?;
         }
@@ -121,8 +122,7 @@ pub(crate) fn register(
     let raw = describe
         .call_bytes(initial, 0, BUFFER)
         .map_err(|e| e.to_string())?;
-    let description: Descriptor =
-        gwu_protocol::decode(&raw).map_err(|e| format!("无效的模块声明，{e}"))?;
+    let description: Descriptor = json::decode(&raw).map_err(|e| format!("无效的模块声明，{e}"))?;
     let (abi, state) = match &description {
         Descriptor::Step { abi, state, .. } | Descriptor::Task { abi, state, .. } => (abi, state),
     };

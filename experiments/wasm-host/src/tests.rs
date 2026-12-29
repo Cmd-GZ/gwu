@@ -44,6 +44,35 @@ fn cache_compares_bytes_but_does_not_share_mutable_state() -> Result<()> {
 }
 
 #[test]
+fn unused_code_releases_its_engine_without_invalidating_live_guests() -> Result<()> {
+    let bytes = wat::parse_str(sample("", "local.get 1"))?;
+    let other = wat::parse_str(sample("", "i32.const 1"))?;
+    let mut cache = Cache::new();
+    let active = cache.bind(&bytes, ENTRY)?;
+    let active_engine = active.code.module.engine().weak();
+    let idle = cache.bind(&other, ENTRY)?;
+    let idle_engine = idle.code.module.engine().weak();
+    let second = cache.bind(&other, ENTRY)?;
+    drop(idle);
+    assert_eq!(cache.discard_unused(), 0);
+    drop(second);
+
+    // 对照弱引用，光是表里少了一行无法证明引擎内部的指令也被释放。
+    assert_eq!(cache.discard_unused(), 1);
+    assert!(idle_engine.upgrade().is_none());
+    assert!(active_engine.upgrade().is_some());
+    assert_eq!(cache.source_bytes(), bytes.len());
+    assert_eq!(active.call("live", 0)?, "live");
+    assert!(Rc::ptr_eq(&active.code, &cache.bind(&bytes, ENTRY)?.code));
+    drop(active);
+    assert_eq!(cache.discard_unused(), 1);
+    assert!(active_engine.upgrade().is_none());
+    assert!(cache.is_empty());
+    assert_eq!(cache.discard_unused(), 0);
+    Ok(())
+}
+
+#[test]
 fn rebinding_cached_code_keeps_each_dynamic_entry() -> Result<()> {
     let bytes = wat::parse_str(sample(
         r#"(func (export "other_v1") (param i32 i32 i32 i32) (result i32)

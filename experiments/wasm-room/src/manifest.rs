@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use gwu_framework::{Core, Defaults, Interface, Route, Source};
+use gwu_protocol::json;
 use gwu_wasm_host::{Cache, MAX_MODULE, artifact};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -17,10 +18,11 @@ const MAX_LOCK: usize = 1024 * 1024;
 struct Declaration {
     version: u32,
     id: String,
+    #[serde(deserialize_with = "json::object")]
     state: State,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "json::objects")]
     actions: Vec<Action>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "json::objects")]
     tasks: Vec<Task>,
 }
 
@@ -61,8 +63,9 @@ enum Selection {
 #[serde(deny_unknown_fields)]
 struct Catalog {
     version: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "json::objects")]
     defaults: Vec<Fallback>,
+    #[serde(deserialize_with = "json::objects")]
     modules: Vec<Package>,
 }
 
@@ -77,6 +80,7 @@ struct Fallback {
 #[serde(deny_unknown_fields)]
 struct Package {
     id: String,
+    #[serde(deserialize_with = "json::object")]
     source: artifact::Source,
 }
 
@@ -84,7 +88,9 @@ struct Package {
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     version: u32,
+    #[serde(deserialize_with = "json::object")]
     core: Declaration,
+    #[serde(deserialize_with = "json::objects")]
     modules: Vec<Package>,
 }
 
@@ -94,14 +100,14 @@ fn document<T: DeserializeOwned>(inputs: &mut artifact::Files, name: &str) -> Re
         sha256: None,
     };
     let bytes = inputs.load(&mut file, MAX_DOCUMENT)?;
-    gwu_protocol::decode(bytes).map_err(|e| format!("{name}，{e}"))
+    json::decode(bytes).map_err(|e| format!("{name}，{e}"))
 }
 
 fn read(inputs: &mut artifact::Files, lock: Option<&Path>) -> Result<(Snapshot, Defaults), String> {
     if let Some(path) = lock {
         let bytes = artifact::read(path, MAX_LOCK)?;
         let snapshot: Snapshot =
-            gwu_protocol::decode(&bytes).map_err(|e| format!("{}，{e}", path.display()))?;
+            json::decode(&bytes).map_err(|e| format!("{}，{e}", path.display()))?;
         if snapshot.version != 1 {
             return Err("不支持该锁定清单版本".into());
         }
@@ -219,7 +225,7 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
         return Err("展开后的锁定清单超过 1 MiB".into());
     }
     // 锁文件比作者声明多一层对象。导出前也要通过实际恢复时的嵌套深度限制。
-    gwu_protocol::decode::<Snapshot>(text.as_bytes())
+    json::decode::<Snapshot>(text.as_bytes())
         .map_err(|e| format!("生成的锁定清单无法读回，{e}"))?;
     let bundle = Bundle {
         registry,

@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/framework", "crates/protocol", "crates/roomserver"]
+exclude = ["experiments"]
 resolver = "3"
 
 [workspace.package]

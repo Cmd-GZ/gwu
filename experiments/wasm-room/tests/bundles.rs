@@ -111,6 +111,43 @@ fn two_rooms_share_compiled_guests_but_never_state_clock_or_permissions() -> Res
 }
 
 #[test]
+fn a_vector_only_installation_can_add_a_command_without_touching_its_open_room()
+-> Result<(), String> {
+    let dir = Directory::copy();
+    let mut cache = Cache::new();
+    let spec = dir.read("core.json");
+    let mut vectors = spec.clone();
+    vectors["actions"].as_array_mut().unwrap().truncate(1);
+    dir.write("core.json", &vectors);
+    let command = dir.0.join("target/guests/swap.wasm");
+    fs::remove_file(&command).unwrap();
+    let original = Bundle::load(&dir.0, None, &mut cache)?;
+    assert_eq!(cache.len(), 2);
+    let mut old = original.open("lab")?;
+    let Reply::Joined { actions, .. } = old.handle(Request::Join { room: "lab".into() })? else {
+        panic!("无法加入向量房间");
+    };
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].id, "set");
+    submit(&mut old, "set", json!([2, 3]))?;
+    turn(&mut old, 1, [-3, 2]);
+    dir.write("core.json", &spec);
+    let missing = Bundle::load(&dir.0, None, &mut cache).err().unwrap();
+    assert!(
+        missing.contains("run") && missing.contains("swap.wasm"),
+        "{missing}"
+    );
+    fs::copy(Path::new(ROOT).join("target/guests/swap.wasm"), command).unwrap();
+    let mut new = join(&Bundle::load(&dir.0, None, &mut cache)?, "lab");
+    assert_eq!(cache.len(), 3);
+    assert!(submit(&mut old, "run", json!("/swap")).is_err());
+    turn(&mut old, 2, [-2, -3]);
+    submit(&mut new, "set", json!([2, 3]))?;
+    assert_eq!(submit(&mut new, "run", json!("/swap"))?, (2, json!([3, 2])));
+    Ok(())
+}
+
+#[test]
 fn a_new_default_and_an_in_place_replacement_cannot_rebind_an_open_room_or_lock()
 -> Result<(), String> {
     let dir = Directory::copy();
@@ -161,6 +198,20 @@ fn a_new_default_and_an_in_place_replacement_cannot_rebind_an_open_room_or_lock(
     turn(&mut b, 1, [3, -2]);
     turn(&mut c, 1, [-3, 2]);
     turn(&mut d, 1, [3, -2]);
+
+    // 即便只剩一间旧房间或一份可开房的绑定，也不能提前回收旧版时钟。
+    drop((a, first));
+    assert_eq!(cache.discard_unused(), 0);
+    drop(restored);
+    assert_eq!(cache.discard_unused(), 0);
+    turn(&mut c, 2, [-2, -3]);
+    drop(c);
+    assert_eq!(cache.discard_unused(), 1);
+    assert_eq!(cache.len(), 3);
+    turn(&mut b, 2, [-2, -3]);
+    drop((b, d));
+    assert_eq!(cache.discard_unused(), 3);
+    assert!(cache.is_empty());
     Ok(())
 }
 

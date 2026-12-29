@@ -1,4 +1,4 @@
-//! 单进程、单引擎实验。缓存只持有只读代码，每次调用都有新的线性内存和燃料。
+//! 进程内按代码内容复用编译结果。每次调用都有新的线性内存和燃料。
 use std::{collections::BTreeMap, rc::Rc};
 use wasmi::{
     Caller, CompilationMode, Config, Engine, Error, Linker, Module, Store, StoreLimits,
@@ -17,7 +17,7 @@ const MAX_BUFFER: usize = 64 * 1024;
 const WASI: &str = "wasi_snapshot_preview1";
 
 pub struct Cache {
-    engine: Engine,
+    config: Config,
     entries: BTreeMap<Vec<u8>, Rc<Code>>,
 }
 
@@ -47,7 +47,7 @@ impl Cache {
             .allow_start_fn(false)
             .wasm_multi_memory(false);
         Self {
-            engine: Engine::new(&config),
+            config,
             entries: BTreeMap::new(),
         }
     }
@@ -65,6 +65,14 @@ impl Cache {
         self.entries.keys().map(Vec::len).sum()
     }
 
+    /// 只回收既没有活动绑定也没有存活房间引用的代码，返回移除的条目数。
+    /// 由嵌入方选择回收时机，未回收时即使没有打开的房间也能命中缓存。
+    pub fn discard_unused(&mut self) -> usize {
+        let before = self.len();
+        self.entries.retain(|_, code| Rc::strong_count(code) > 1);
+        before - self.len()
+    }
+
     pub fn bind(&mut self, bytes: &[u8], entry: &str) -> Result<Guest> {
         if bytes.len() > MAX_MODULE {
             return Err("单个模块超过 8 MiB".into());
@@ -74,7 +82,9 @@ impl Cache {
         let code = if let Some(code) = cached {
             Rc::clone(code)
         } else {
-            let module = Module::new(&self.engine, bytes)?;
+            // wasmi 在 Engine 中存放已编译指令。不同字节使用各自的引擎，
+            // 使旧版本能独立释放，相同字节的多个入口仍共用一个 Code。
+            let module = Module::new(&Engine::new(&self.config), bytes)?;
             let linker = restricted_linker(&module)?;
             Rc::new(Code { module, linker })
         };

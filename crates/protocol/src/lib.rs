@@ -1,6 +1,9 @@
 //! 本地房间每行收发一个 JSON 对象。房间分别声明可提交的动作和主动发布的更新流。
 //! 载荷与元数据由双方按声明解释。使用 decode 或 receive 读取消息。
 
+pub mod json;
+pub use json::decode;
+
 use std::io::{self, BufRead, Write};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -59,8 +62,13 @@ pub enum Reply {
     },
     Joined {
         room: String,
+        #[serde(deserialize_with = "json::objects")]
         actions: Vec<Offer>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(
+            default,
+            deserialize_with = "json::objects",
+            skip_serializing_if = "Vec::is_empty"
+        )]
         streams: Vec<Stream>,
     },
     Preview {
@@ -83,15 +91,6 @@ pub enum Reply {
     Rejected {
         reason: String,
     },
-}
-
-/// Serde 也能按字段顺序读取数组，协议只允许外层为对象。
-/// 直接从原文解码，保留对重复字段的校验，载荷仍可以是任意 JSON 值。
-pub fn decode<T: DeserializeOwned>(input: &[u8]) -> serde_json::Result<T> {
-    if !input.trim_ascii_start().starts_with(b"{") {
-        return Err(serde::de::Error::custom("消息外层应为 JSON 对象"));
-    }
-    serde_json::from_slice(input)
 }
 
 pub fn send(writer: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
@@ -212,6 +211,27 @@ mod tests {
                     payload
                 }
             );
+        }
+    }
+
+    #[test]
+    fn joined_requires_named_offers_and_streams_but_allows_array_metadata() {
+        let mut msg = json!({
+            "type":"joined", "room":"lab",
+            "actions":[{"id":"a","input":"i","output":"o","preview":true,"meta":[2,3]}],
+            "streams":[{"id":"notice","output":"o"}]
+        });
+        assert!(decode::<Reply>(&serde_json::to_vec(&msg).unwrap()).is_ok());
+        for (field, row) in [
+            ("actions", json!(["a", "i", "o", true, [2, 3]])),
+            ("streams", json!(["notice", "o"])),
+        ] {
+            let original = std::mem::replace(&mut msg[field][0], row);
+            assert!(
+                decode::<Reply>(&serde_json::to_vec(&msg).unwrap()).is_err(),
+                "{msg}"
+            );
+            msg[field][0] = original;
         }
     }
 
