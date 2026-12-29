@@ -1,8 +1,0 @@
-[package]
-name = "gwu-client"
-version = "0.1.0"
-edition.workspace = true
-publish = false
-
-[dependencies]
-gwu-protocol = { path = "../protocol" }

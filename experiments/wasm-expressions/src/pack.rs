@@ -1,5 +1,5 @@
 //! 声明与界面提示来自同一份数据。实现名只供求值器绑定。
-use gwu_framework::{Associativity, Fixity, Function, Symbol};
+use gwu_expressions::{Associativity, Fixity, Function, Symbol};
 use serde::Deserialize;
 
 #[derive(Deserialize)]

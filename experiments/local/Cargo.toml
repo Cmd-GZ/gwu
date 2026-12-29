@@ -1,0 +1,22 @@
+[package]
+name = "gwu-local"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+gwu-expressions = { path = "../expressions" }
+gwu-roomserver = { path = "../../crates/roomserver" }
+gwu-plot-protocol = { path = "../plot-protocol" }
+gwu-complex-fields = { path = "../complex-fields" }
+gwu-framework = { path = "../../crates/framework" }
+gwu-protocol = { path = "../../crates/protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+gwu-client = { path = "../plot-client" }
+
+[[example]]
+name = "powers"
+test = true

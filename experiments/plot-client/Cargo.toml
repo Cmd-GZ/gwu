@@ -1,0 +1,10 @@
+[package]
+name = "gwu-client"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+gwu-plot-protocol = { path = "../plot-protocol" }
+serde_json = "1"
+gwu-protocol = { path = "../../crates/protocol" }

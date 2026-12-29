@@ -30,16 +30,20 @@ func settle() -> void:
 func _run() -> void:
 	ui = SCENE.instantiate()
 	var startup := []
-	var record := func(request, _reply): startup.append(request.type)
-	ui.link.received.connect(record)
+	var record := func(_action, _text, preview, _curve, _reason): startup.append(preview)
+	ui.link.evaluated.connect(record)
 	root.add_child(ui)
 	await settle()
-	ui.link.received.disconnect(record)
+	ui.link.evaluated.disconnect(record)
+	if ui.mode.is_empty():
+		push_error("未能加入本地绘图房间 " + ui.notice.text)
+		quit(1)
+		return
 	check(ui.room_label.text == "Local Room" and ui.brand.text == "GWU", "本地房间名称")
 	var ids: Array = ui.modes.map(func(mode): return mode.id)
 	ids.sort()
 	check(ids == ["map", "normal", "velocity"] and ui.mode.id == "normal", "默认普通模式")
-	check(not ui.plane.preview and not startup.has("preview") and not startup.has("submit"), "首次进入不预览、不发射")
+	check(not ui.plane.preview and startup.is_empty(), "首次进入不预览、不发射")
 	check(ui.editor.text.is_empty() and ui.fire.disabled and not ui.replay.visible
 			and ui.active_shot.is_empty() and ui.plane.segments.is_empty(), "首次进入输入和画布为空")
 	check(ui.plane.world.is_empty(), "本地房间没有固定边界")
@@ -49,6 +53,7 @@ func _run() -> void:
 	await _complex_modes()
 	_segments()
 	await _external_pack()
+	_action_formats()
 	ui.queue_free()
 	await process_frame
 	if failures == 0:
@@ -76,7 +81,7 @@ func _normal() -> void:
 	check(ui.plane.preview and _matches(curve) and ui.active_shot.is_empty(), "隐乘、乘方和起点校正")
 	ui.fire.pressed.emit()
 	await settle()
-	check(ui.active_shot.id == 1 and ui.active_shot.stop == "ParameterLimit"
+	check(not ui.active_shot.is_empty()
 			and not ui.plane.preview and _matches(curve), "第一发与预览一致")
 	var shot: Dictionary = ui.active_shot.duplicate(true)
 	await _view_checks()
@@ -87,8 +92,8 @@ func _normal() -> void:
 	ui.plane._process(2.2)
 	check(not ui.plane.playing and "1.000" in ui.notice_full and "2.000" in ui.notice_full, "显示终点")
 	ui.editor.text_submitted.emit(ui.editor.text)
+	check(ui.submitting and ui.link.pending.size() == 1, "回车发射一次")
 	await settle()
-	check(ui.active_shot.id == 2, "回车发射，重播不占编号")
 	# 旧提交、旧预览都不得覆盖后来输入的内容。
 	ui._fire()
 	ui._set_expression("3x")
@@ -128,11 +133,11 @@ func _selection_checks() -> void:
 	check(ui.editor.text == example and ui.plane.preview, "手选示例后替换输入并预览")
 	ui._set_expression("")
 	check(ui.symbols.visible and ui.fire.disabled, "竖屏空输入栏与常用符号键")
-	for text in ["x", "+", "( )", "x"]:
+	for text in ["x", "+", "x"]:
 		_button(ui.symbols.get_children(), text).pressed.emit()
 	await settle()
-	check(ui.editor.text == "x+(x)" and ui.formula.expression == ui.editor.text,
-			"连续点按符号会配对括号，同步更新公式")
+	check(ui.editor.text == "x+x" and ui.formula.expression == ui.editor.text,
+			"连续点按符号同步更新公式")
 	check(not ui.fire.disabled and not ui.plane.segments.is_empty(), "从空框插入后能预览和发射")
 	ui._set_expression("2+x+3")
 	ui.editor.grab_focus()
@@ -146,14 +151,14 @@ func _selection_checks() -> void:
 	check(row.has_focus() and ui.editor.get_selected_text() == "x", "切换到词表后保留原选区")
 	row.pressed.emit()
 	await settle()
-	check(ui.editor.text == "2+sin(x)+3" and ui.formula.expression == ui.editor.text,
-			"用词表函数包裹中间选区并刷新")
-	ui.editor.select(6, 7)
-	var shortcut := _button(ui.symbols.get_children(), "( )")
+	check(ui.editor.text == "2+sin+3" and ui.formula.expression == ui.editor.text,
+			"只用记法原文替换选区，不从用法说明猜测语法")
+	ui.editor.select(2, 5)
+	var shortcut := _button(ui.symbols.get_children(), "(")
 	shortcut.grab_focus()
 	shortcut.pressed.emit()
 	await settle()
-	check(ui.editor.text == "2+sin((x))+3", "快捷键抢焦点后仍能包裹选区")
+	check(ui.editor.text == "2+(+3", "快捷键仅插入声明的符号，不推断配对")
 
 
 func _errors() -> void:
@@ -178,10 +183,10 @@ func _errors() -> void:
 	ui._set_expression("(-1)^.5")
 	ui._fire()
 	await settle()
-	check(ui.active_shot.stop == "NonFinite" and not ui.plane.playing, "空轨迹结束")
+	check(not ui.active_shot.stop.is_empty() and not ui.plane.playing, "空轨迹结束")
 	ui._replay()
-	check(not ui.replay.visible and "无定义" in ui.notice.text and ui.link.pending.is_empty(),
-			"空轨迹不能重播，重播请求不清除错误")
+	check(not ui.replay.visible and ui.notice_full == ui.active_shot.stop and ui.link.pending.is_empty(),
+			"空轨迹不能重播，保留房间原始终止原因")
 
 
 func _view_checks() -> void:
@@ -268,7 +273,7 @@ func _complex_modes() -> void:
 	ui._set_expression("2*i")
 	ui._fire()
 	await settle()
-	check(ui.active_shot.mode == "velocity" and _matches(func(t): return Vector2(0, 2*t)), "常量速度场")
+	check(not ui.active_shot.is_empty() and _matches(func(t): return Vector2(0, 2*t)), "常量速度场")
 	await _switch("normal")
 
 
@@ -284,26 +289,57 @@ func _segments() -> void:
 
 
 func _external_pack() -> void:
-	var connection = ClassDB.instantiate("GwuLocal")
 	var bundle := [{"id":"test", "names":["test_gwu"], "expression":"3*z", "description":"测试函数"}]
-	check(connection.open(JSON.stringify(bundle)) == "", "创建独立桥接会话")
-	for req in [{"type":"rooms"}, {"type":"join","room":"Local Room"},
-			{"type":"submit","mode":"velocity","expression":"test_gwu(i)"}]:
-		check(connection.request(JSON.stringify(req)), "桥接请求 " + req.type)
-		var reply: String = connection.poll()
-		var limit := Time.get_ticks_msec() + 3000
-		while reply.is_empty() and Time.get_ticks_msec() < limit:
-			await process_frame
-			reply = connection.poll()
-		if reply.is_empty():
-			check(false, "桥接响应超时 " + req.type)
-			break
-		var parsed = JSON.parse_string(reply)
-		match req.type:
-			"rooms":
-				check(parsed.rooms == ["Local Room"], "目录仅有一个本地房间")
-			"join":
-				check("test_gwu" in reply and not "twice" in reply, "显式加载函数包")
-			"submit":
-				check(parsed.type == "shot" and parsed.events[-1].y == 3., "新函数无需重编客户端")
-	connection.close()
+	ui.link.open(JSON.stringify(bundle))
+	await settle()
+	await _switch("velocity")
+	check(ui.mode.symbols.any(func(s): return s.text == "test_gwu"), "显式加载函数包")
+	ui._set_expression("test_gwu(")
+	ui._fire()
+	await settle()
+	check("解析失败" in ui.notice.text and not ui.fire.disabled, "拒绝提交后可继续输入")
+	ui._set_expression("test_gwu(i)")
+	ui._fire()
+	await settle()
+	check(not ui.active_shot.is_empty() and _matches(func(t): return Vector2(0, 3*t)),
+			"新会话拒绝无效输入后可直接使用新函数")
+
+
+func _action_formats() -> void:
+	# 即使有熟悉的名称或可绘图的元数据，也必须同时匹配两种格式。
+	var meta := {"title": "测试", "symbols": []}
+	var actions := [
+		{"id":"normal", "input":"other/v1", "output":"gwu.curve/v1", "preview":true, "meta":meta},
+		{"id":"map", "input":"gwu.formula/v1", "output":"other/v1", "preview":true, "meta":meta},
+		{"id":"custom", "input":"gwu.formula/v1", "output":"gwu.curve/v1", "preview":false, "meta":meta},
+	]
+	var join := {"type":"join", "room":"R"}
+	var joined := {"type":"joined", "room":"R", "actions":actions}
+	ui.link._receive(join, joined)
+	check(ui.modes.size() == 1 and ui.mode.id == "custom", "按输入和输出格式筛选绘图动作")
+	ui._set_expression("x")
+	check(ui.link.pending.is_empty() and ui.wait.is_stopped() and not ui.fire.disabled,
+			"禁用预览仍可提交，不需要可选的视口描述")
+	var submit := {"type":"submit", "action":"custom", "payload":{"expression":"x"}}
+	var accepted := {"type":"accepted", "room":"R", "action":"custom", "id":1,
+			"payload":{"events":[], "stop":"墨尽"}}
+	ui.link._receive(submit, accepted)
+	check(ui.notice_full == "墨尽" and ui.active_shot == {"events":[], "stop":"墨尽"},
+			"展示房间终止原因，曲线不混入信封字段")
+	accepted.room = "other"
+	ui.link._receive(submit, accepted)
+	check(ui.active_shot.is_empty() and "其他房间" in ui.notice_full, "丢弃其他房间的结果")
+	ui.link._receive({"type":"join", "room":"other"}, joined)
+	check(ui.mode.is_empty() and "其他房间" in ui.notice_full, "核对加入的房间名称")
+	joined.streams = [{"id":"clock", "output":"time/v1"}]
+	ui.link._receive(join, joined)
+	check(ui.mode.is_empty() and "一问一答" in ui.notice_full, "有主动推送的房间无法接入")
+	joined.streams = []
+	ui.link._receive(join, joined)
+	check(not ui.mode.is_empty(), "允许空推送列表")
+	ui.link._receive(submit, {"type":"update", "room":"R", "tick":1, "stream":"clock", "payload":1})
+	check(ui.mode.is_empty() and "一问一答" in ui.notice_full, "意外主动推送不能当作提交回复")
+	actions.pop_back()
+	ui.link._receive(join, joined)
+	check(ui.mode.is_empty() and ui.fire.disabled and not ui.editor.editable
+			and "没有可用的绘图模式" in ui.notice_full, "没有绘图动作时停用输入")

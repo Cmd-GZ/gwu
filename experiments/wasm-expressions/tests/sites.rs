@@ -1,8 +1,8 @@
 mod common;
 
 use common::Fixture;
-use gwu_framework::Position::{Atom, Call, Circumfix, Infix, Postfix, Prefix};
-use gwu_framework::{Position, Ruleset};
+use gwu_expressions::Position::{Atom, Call, Circumfix, Infix, Postfix, Prefix};
+use gwu_expressions::{Position, Ruleset};
 use gwu_wasm_expressions::{Answer, Lab, Point};
 use gwu_wasm_host::Cache;
 use serde_json::json;
@@ -41,9 +41,9 @@ fn sites(answer: &Answer) -> Vec<(&str, Position, Range<usize>, usize)> {
 #[test]
 fn mixed_sites_follow_postfix_order_and_original_character_offsets() -> Result {
     let lab = load();
-    let room = lab.open(&Ruleset::only(&["lab"]), POINT)?;
+    let pipelines = lab.bind(&Ruleset::only(&["lab"]), POINT)?;
     // 开头和 y 前各有一个全角空格。外层分组和尾部空白都在调用范围之外。
-    let answer = room.evaluate("lab", "　(blend(|-x|, ⌊2　y² - 1⌋, .5) ) \t")?;
+    let answer = pipelines.evaluate("lab", "　(blend(|-x|, ⌊2　y² - 1⌋, .5) ) \t")?;
     assert_eq!(answer.value, 9.5);
     assert_eq!(
         sites(&answer),
@@ -65,14 +65,14 @@ fn mixed_sites_follow_postfix_order_and_original_character_offsets() -> Result {
 #[test]
 fn identical_postfix_programs_retain_their_distinct_notation() -> Result {
     let lab = load();
-    let room = lab.open(&Ruleset::only(&["lab"]), POINT)?;
-    assert!(sites(&room.evaluate("lab", "(2)")?).is_empty());
+    let pipelines = lab.bind(&Ruleset::only(&["lab"]), POINT)?;
+    assert!(sites(&pipelines.evaluate("lab", "(2)")?).is_empty());
     for (source, position, token, end) in [
         ("abs(2)", Call, 0..3, 6),
         ("abs 2", Prefix, 0..3, 5),
         ("|2|", Circumfix, 0..1, 3),
     ] {
-        let answer = room.evaluate("lab", source)?;
+        let answer = pipelines.evaluate("lab", source)?;
         assert_eq!(answer.postfix, "#2 @lab.abs/1");
         assert_eq!(
             sites(&answer),
@@ -96,8 +96,8 @@ fn a_json_defined_operator_can_span_multiple_unicode_characters() -> Result {
     }));
     fixture.write("packs/extra.json", &pack);
     let lab = Lab::load(&fixture.root, None, &mut Cache::new())?;
-    let room = lab.open(&Ruleset::only(&["lab"]), POINT)?;
-    let answer = room.evaluate("lab", "　12🜂→5🜂→(2 )  ")?;
+    let pipelines = lab.bind(&Ruleset::only(&["lab"]), POINT)?;
+    let answer = pipelines.evaluate("lab", "　12🜂→5🜂→(2 )  ")?;
     assert_eq!(answer.value, 9.);
     assert_eq!(
         sites(&answer),

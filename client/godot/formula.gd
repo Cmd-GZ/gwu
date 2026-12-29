@@ -41,11 +41,10 @@ static func _letter(c: String) -> bool:
 func _draw() -> void:
 	if expression.is_empty() or size.x <= 0:
 		return
-	var prefix := notation + " = "
+	var prefix := "" if notation.is_empty() else notation + " = "
 	var text := prefix + expression.strip_edges()
 	var offset := prefix.length() - (expression.length() - expression.strip_edges(true, false).length())
 	var available := size.x - 6.0
-	# 编辑栏始终保留星号。排版中把数字系数后面的乘号改成薄空格。
 	var letters := PackedStringArray()
 	var fonts: Array[Font] = []
 	var scripts := PackedInt32Array()
@@ -56,10 +55,6 @@ func _draw() -> void:
 		var c := text[i]
 		var prev := text[i-1] if i else ""
 		var next := text[i+1] if i+1 < text.length() else ""
-		if c == "*":
-			c = " " if prev.is_valid_int() and (_letter(next) or next == "(") else "·"
-		if c == "-":
-			c = "−"
 		letters.append(c)
 		scripts.append(level)
 		fonts.append(Ink.ITALIC if _letter(c) and not _letter(prev) and not _letter(next) else Ink.ROMAN)

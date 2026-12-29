@@ -2,7 +2,7 @@
 mod common;
 
 use common::Fixture;
-use gwu_framework::{Ruleset, SubmitError};
+use gwu_expressions::{EvalError, Ruleset};
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 use serde_json::{Value, json};
@@ -46,11 +46,11 @@ fn declarations(operator: &str, associativity: &str) -> Value {
 }
 
 #[test]
-fn json_changes_the_grammar_without_recompiling_or_leaking_between_rooms() -> Result {
+fn json_changes_the_grammar_without_recompiling_or_leaking_between_bindings() -> Result {
     let fixture = Fixture::new();
     let mut cache = Cache::new();
     let original = Lab::load(&fixture.root, None, &mut cache)?;
-    let stock = original.open(&Ruleset::only(&["lab"]), POINT)?;
+    let stock = original.bind(&Ruleset::only(&["lab"]), POINT)?;
     assert_eq!(cache.len(), 3);
 
     add_mode(&fixture);
@@ -58,7 +58,7 @@ fn json_changes_the_grammar_without_recompiling_or_leaking_between_rooms() -> Re
     fixture.write(PACK, &declarations("-⋄", "right"));
     let right = Lab::load(&fixture.root, None, &mut cache)?;
     let rules = Ruleset::only(&["studio"]);
-    let first = right.open(&rules, POINT)?;
+    let first = right.bind(&rules, POINT)?;
     assert_eq!(cache.len(), 3);
     let source = "shade(⟦x⟧,12-⋄5-⋄2,.5)";
     let answer = first.evaluate("studio", source)?;
@@ -71,7 +71,7 @@ fn json_changes_the_grammar_without_recompiling_or_leaking_between_rooms() -> Re
         assert!(
             matches!(
                 first.evaluate("studio", input),
-                Err(SubmitError::Parse(msg)) if msg.contains("ink.tint") && msg.contains("3 个参数")
+                Err(EvalError::Parse(msg)) if msg.contains("ink.tint") && msg.contains("3 个参数")
             ),
             "{input}"
         );
@@ -79,7 +79,7 @@ fn json_changes_the_grammar_without_recompiling_or_leaking_between_rooms() -> Re
 
     fixture.write(PACK, &declarations("-⋄", "left"));
     let left = Lab::load(&fixture.root, None, &mut cache)?;
-    let second = left.open(&rules, POINT)?;
+    let second = left.bind(&rules, POINT)?;
     assert_eq!(cache.len(), 3);
     let changed = second.evaluate("studio", source)?;
     assert_eq!(
@@ -91,14 +91,14 @@ fn json_changes_the_grammar_without_recompiling_or_leaking_between_rooms() -> Re
 
     for input in ["shade(1,3,.5)", "12-⋄5", "⟦x⟧"] {
         assert!(
-            matches!(stock.evaluate("lab", input), Err(SubmitError::Parse(_))),
+            matches!(stock.evaluate("lab", input), Err(EvalError::Parse(_))),
             "{input}"
         );
     }
     assert_eq!(stock.evaluate("lab", "blend(1,3,.5)")?.value, 2.);
     assert!(matches!(
         second.evaluate("studio", "blend(1,3,.5)"),
-        Err(SubmitError::Parse(_))
+        Err(EvalError::Parse(_))
     ));
     Ok(())
 }
@@ -109,37 +109,37 @@ fn check_disabled_double_minus(limited: &Ruleset) -> Result {
     fixture.write(PACK, &declarations("--", "left"));
     let lab = Lab::load(&fixture.root, None, &mut Cache::new())?;
     let full = Ruleset::only(&["studio"]);
-    let mut room = lab.open(&full, POINT)?;
-    let original = room.evaluate("studio", "2--4")?;
+    let mut pipelines = lab.bind(&full, POINT)?;
+    let original = pipelines.evaluate("studio", "2--4")?;
     assert_eq!(original.postfix, "#2 #4 @ink.delta/2");
     assert_eq!(original.value, -2.);
 
     // 禁用长记法后，不能把原文悄悄改解为减去一个负数。
-    room.start_round(limited)?;
-    let spaced = room.evaluate("studio", "2- -4")?;
+    pipelines.configure(limited)?;
+    let spaced = pipelines.evaluate("studio", "2- -4")?;
     assert_eq!(spaced.postfix, "#2 #4 @real.neg/1 @real.sub/2");
     assert_eq!(spaced.value, 6.);
-    let compact = room.evaluate("studio", "2--4");
+    let compact = pipelines.evaluate("studio", "2--4");
     assert!(
-        matches!(&compact, Err(SubmitError::Parse(msg)) if msg.starts_with("第 2 个字符处")),
+        matches!(&compact, Err(EvalError::Parse(msg)) if msg.starts_with("第 2 个字符处")),
         "{compact:?}"
     );
-    let alias = room.evaluate("studio", "delta(2,4)");
+    let alias = pipelines.evaluate("studio", "delta(2,4)");
     if limited.modes[0].disabled_functions.is_empty() {
         let alias = alias?;
         assert_eq!(alias.postfix, original.postfix);
         assert_eq!(alias.value, original.value);
         assert_ne!(alias.sites, original.sites);
     } else {
-        assert!(matches!(alias, Err(SubmitError::Parse(_))));
+        assert!(matches!(alias, Err(EvalError::Parse(_))));
     }
-    let stock = lab.open(&Ruleset::only(&["normal"]), POINT)?;
+    let stock = lab.bind(&Ruleset::only(&["normal"]), POINT)?;
     let unspaced = stock.evaluate("normal", "2--4")?;
     assert_eq!(unspaced.postfix, spaced.postfix);
     assert_eq!(unspaced.value, spaced.value);
     assert_ne!(unspaced.sites, spaced.sites);
-    room.start_round(&full)?;
-    assert_eq!(room.evaluate("studio", "2--4")?, original);
+    pipelines.configure(&full)?;
+    assert_eq!(pipelines.evaluate("studio", "2--4")?, original);
     Ok(())
 }
 
@@ -170,21 +170,24 @@ fn disabled_long_names_are_not_reinterpreted_as_adjacent_atoms() -> Result {
     );
     let lab = Lab::load(&fixture.root, None, &mut Cache::new())?;
     let mut rules = Ruleset::only(&["studio", "normal"]);
-    let mut room = lab.open(&rules, POINT)?;
-    assert_eq!(room.evaluate("studio", "pix")?.value, std::f64::consts::E);
+    let mut pipelines = lab.bind(&rules, POINT)?;
+    assert_eq!(
+        pipelines.evaluate("studio", "pix")?.value,
+        std::f64::consts::E
+    );
     rules.modes[0].disabled_functions.push("ink.pi_x".into());
-    room.start_round(&rules)?;
+    pipelines.configure(&rules)?;
     assert!(matches!(
-        room.evaluate("studio", "pix"),
-        Err(SubmitError::Parse(_))
+        pipelines.evaluate("studio", "pix"),
+        Err(EvalError::Parse(_))
     ));
     assert!(matches!(
-        room.evaluate("studio", "2xpix"),
-        Err(SubmitError::Parse(_))
+        pipelines.evaluate("studio", "2xpix"),
+        Err(EvalError::Parse(_))
     ));
-    let product = room.evaluate("studio", "pi x")?;
+    let product = pipelines.evaluate("studio", "pi x")?;
     assert_eq!(product.value, std::f64::consts::TAU);
-    let adjacent = room.evaluate("normal", "pix")?;
+    let adjacent = pipelines.evaluate("normal", "pix")?;
     assert_eq!(adjacent.postfix, product.postfix);
     assert_eq!(adjacent.value, product.value);
     assert_ne!(adjacent.sites, product.sites);
@@ -196,8 +199,8 @@ fn reject(pack: Value, details: &[&str]) {
     add_mode(&fixture);
     fixture.write(PACK, &pack);
     let error = Lab::load(&fixture.root, None, &mut Cache::new())
-        .and_then(|lab| lab.open(&lab.all_modes(), POINT).map(drop))
-        .expect_err("无效记法仍能开房");
+        .and_then(|lab| lab.bind(&lab.all_modes(), POINT).map(drop))
+        .expect_err("无效记法仍能绑定");
     assert!(error.contains("studio"), "{error}");
     for detail in details {
         assert!(

@@ -6,7 +6,7 @@ use gwu_client::{HELP, Options, run};
 
 fn launch() -> io::Result<()> {
     let mut server =
-        env::current_exe()?.with_file_name(format!("gwu-roomserver{}", env::consts::EXE_SUFFIX));
+        env::current_exe()?.with_file_name(format!("gwu-local{}", env::consts::EXE_SUFFIX));
     let mut options = Options {
         interactive: io::stdin().is_terminal() && io::stdout().is_terminal(),
         all_points: false,
@@ -40,7 +40,7 @@ fn launch() -> io::Result<()> {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!(
-                "找不到房间进程「{}」，请先运行 cargo build --workspace 或指定 --server 路径",
+                "找不到房间进程「{}」，请先运行 cargo build --manifest-path experiments/Cargo.toml -p gwu-local 或指定 --server 路径",
                 server.display()
             ),
         ));

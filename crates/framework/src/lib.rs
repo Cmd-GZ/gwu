@@ -1,66 +1,168 @@
-//! GWU 本地房间原型。模块实现、默认清单和玩法声明均由装配方提供。
-//! 这里只处理进程内可信模块，类型检查依赖同一个 Rust 程序中的类型身份。
+//! 将一份 Core 声明装配成独立房间。调用方选择状态 S 与载荷 P。
+//! 这里的 Rust 接口用于可信的进程内适配器。独立交付模块的 ABI 和编码由适配器处理。
 
 mod registry;
 mod room;
-mod vocabulary;
 
 pub use registry::Registry;
-pub use room::{OfferedMode, Receipt, Room, SubmitError};
-pub use vocabulary::{
-    Associativity, Fixity, Function, Grammar, Implementation, ModeRules, ParserTable, Position,
-    Spelling, Symbol,
-};
+pub use room::{Event, Offer, Receipt, Room, Stream};
 
-/// 每间房绑定一份 Core。同一声明可用于创建多个状态独立的房间。
-#[derive(Debug, Clone)]
-pub struct Core {
-    pub id: String,
-    pub modes: Vec<Mode>,
+/// 格式名含版本。声明只校验能否相接，数据本身由接收模块验证。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Interface {
+    pub input: String,
+    pub output: String,
+    pub preview: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct Mode {
-    pub id: String,
-    pub title: String,
-    pub evaluator: String,
-    /// 省略时才查默认清单。
-    pub parser: Option<String>,
-    /// None 继承默认清单，Some(vec![]) 明确关闭所有可选函数包。
-    pub packs: Option<Vec<String>>,
-    /// 每个必需函数在生效词表中至少要有一种可用记法。
-    pub required_functions: Vec<String>,
-}
-
-impl Mode {
-    pub fn new(id: &str, title: &str, evaluator: &str) -> Self {
+impl Interface {
+    pub fn new(input: &str, output: &str) -> Self {
         Self {
-            id: id.into(),
-            title: title.into(),
-            evaluator: evaluator.into(),
-            parser: None,
-            packs: None,
-            required_functions: Vec::new(),
+            input: input.into(),
+            output: output.into(),
+            preview: false,
         }
+    }
+
+    pub fn with_preview(mut self) -> Self {
+        self.preview = true;
+        self
     }
 }
 
-#[derive(Debug, Default)]
-pub struct Defaults {
-    pub parser: Option<String>,
-    pub packs: Vec<String>,
+/// 只有显式留给默认清单的槽位可以补全。点名的模块缺失时禁止回退。
+#[derive(Clone, Debug)]
+pub enum Source {
+    Module(String),
+    Default(String),
 }
 
-/// 一份 Ruleset 列出本局开放的模式及各自的函数限制。
-#[derive(Debug, Clone)]
+impl From<&str> for Source {
+    fn from(id: &str) -> Self {
+        Self::Module(id.into())
+    }
+}
+
+impl From<String> for Source {
+    fn from(id: String) -> Self {
+        Self::Module(id)
+    }
+}
+
+pub type Defaults = std::collections::BTreeMap<String, String>;
+
+/// 对外只声明一个动作的输入和最终输出。中间各步由 Core 选择。
+#[derive(Clone, Debug)]
+pub struct Route {
+    action: String,
+    stages: Vec<Source>,
+    interface: Interface,
+}
+
+impl Route {
+    pub fn new(action: &str, first: impl Into<Source>, interface: Interface) -> Self {
+        Self {
+            action: action.into(),
+            stages: vec![first.into()],
+            interface,
+        }
+    }
+
+    pub fn then(mut self, next: impl Into<Source>) -> Self {
+        self.stages.push(next.into());
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Schedule {
+    stream: Stream,
+    source: Source,
+}
+
+#[derive(Clone, Debug)]
+pub struct Core {
+    id: String,
+    routes: Vec<Route>,
+    tasks: Vec<Schedule>,
+}
+
+impl Core {
+    pub fn new(id: &str, routes: Vec<Route>) -> Self {
+        Self {
+            id: id.into(),
+            routes,
+            tasks: Vec::new(),
+        }
+    }
+
+    /// 每个任务每拍执行一次，声明顺序也是执行顺序。允许只有定时任务的房间。
+    pub fn with_task(mut self, stream: &str, source: impl Into<Source>, output: &str) -> Self {
+        self.tasks.push(Schedule {
+            stream: Stream {
+                id: stream.into(),
+                output: output.into(),
+            },
+            source: source.into(),
+        });
+        self
+    }
+}
+
+/// 收紧本局对外开放的动作。任务跟随房间的时钟，独立于玩家的提交权限。
+#[derive(Clone, Debug)]
 pub struct Ruleset {
-    pub modes: Vec<ModeRules>,
+    actions: Vec<String>,
 }
 
 impl Ruleset {
-    pub fn only(ids: &[&str]) -> Self {
+    pub fn only(actions: &[&str]) -> Self {
         Self {
-            modes: ids.iter().map(|id| ModeRules::new(id)).collect(),
+            actions: actions.iter().map(|s| (*s).into()).collect(),
         }
     }
+
+    pub fn all(core: &Core) -> Self {
+        Self {
+            actions: core.routes.iter().map(|r| r.action.clone()).collect(),
+        }
+    }
+}
+
+/// 候选状态和结果一起返回。预览或后续步骤失败时，整次操作的候选状态都会丢弃。
+pub struct Change<S, P> {
+    next: Option<S>,
+    payload: P,
+}
+
+impl<S, P> Change<S, P> {
+    pub fn reply(payload: P) -> Self {
+        Self {
+            next: None,
+            payload,
+        }
+    }
+
+    pub fn replace(next: S, payload: P) -> Self {
+        Self {
+            next: Some(next),
+            payload,
+        }
+    }
+}
+
+/// 每个绑定拥有独立实例。可变状态通过 S 和 Change 传递。内部可变性或外部
+/// 副作用会绕过提交，可信适配器须自行避免。关闭房间时实例随之释放。
+pub trait Module<S, P> {
+    fn apply(&self, state: &S, payload: P) -> Result<Change<S, P>, String>;
+
+    /// 首个模块可向客户端提供关于入口的说明。中间数据不随消息公开。
+    fn metadata(&self, _state: &S) -> Option<P> {
+        None
+    }
+}
+
+/// 仅宿主可触发的模块。即使没有对外发布事件，也能用 Change::replace(next, None) 推进。
+pub trait Task<S, P> {
+    fn tick(&self, state: &S, tick: u64) -> Result<Change<S, Option<P>>, String>;
 }

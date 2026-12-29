@@ -132,6 +132,10 @@ func _run() -> void:
 	root.add_child(ui)
 	while not ui.link.pending.is_empty():
 		await process_frame
+	if ui.mode.is_empty():
+		push_error("未能加入本地绘图房间 " + ui.notice.text)
+		quit(1)
+		return
 	await check_projection()
 	await check_paths()
 	if not failed:

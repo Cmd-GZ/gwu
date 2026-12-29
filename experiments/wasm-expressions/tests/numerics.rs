@@ -1,4 +1,4 @@
-use gwu_framework::{Ruleset, SubmitError};
+use gwu_expressions::{EvalError, Ruleset};
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 use std::path::Path;
@@ -13,7 +13,7 @@ fn extended_operations_preserve_sign_and_magnitude_until_rounding() -> Result {
         x: f64::from_bits(1),
         y: f64::MAX,
     };
-    let room = lab.open(&Ruleset::only(&["lab"]), point)?;
+    let pipelines = lab.bind(&Ruleset::only(&["lab"]), point)?;
     for (text, expected) in [
         ("⌊-exp(-1000)⌋", -1.),
         ("exp(1000)<exp(2000)", 1.),
@@ -28,7 +28,7 @@ fn extended_operations_preserve_sign_and_magnitude_until_rounding() -> Result {
         ("blend(1,exp(1000),exp(-1000))", 2.),
         ("blend(exp(1000),exp(1000),.5)/exp(1000)", 1.),
     ] {
-        assert_eq!(room.evaluate("lab", text)?.value, expected, "{text}");
+        assert_eq!(pipelines.evaluate("lab", text)?.value, expected, "{text}");
     }
     for text in [
         "blend(1/0,2,1)",
@@ -36,7 +36,10 @@ fn extended_operations_preserve_sign_and_magnitude_until_rounding() -> Result {
         "exp(exp(1000))<exp(exp(2000))",
     ] {
         assert!(
-            matches!(room.evaluate("lab", text), Err(SubmitError::Evaluation(_))),
+            matches!(
+                pipelines.evaluate("lab", text),
+                Err(EvalError::Evaluation(_))
+            ),
             "{text}"
         );
     }

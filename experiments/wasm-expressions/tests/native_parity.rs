@@ -1,6 +1,6 @@
 //! 对照原生实函数与 Wasm 模块对同一份原文的数值和诊断。
-use gwu_framework::{Ruleset, SubmitError};
-use gwu_roomserver::parse_real;
+use gwu_expressions::{EvalError, Ruleset};
+use gwu_local::parse_real;
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 use std::path::Path;
@@ -22,7 +22,7 @@ fn scalar_values_match_the_native_real_function() -> Result {
     let rules = Ruleset::only(&["normal"]);
     // 同时覆盖 sigmoid 的两端、拐点及其邻域。
     for x in [-8., 1.5, 1.51, 8.] {
-        let wasm = lab.open(&rules, Point { x, y: 0. })?;
+        let wasm = lab.bind(&rules, Point { x, y: 0. })?;
         for source in [
             "x^2/1",
             "(1+(2.718281828)^(-99(x-1.5)))^(-1)",
@@ -57,12 +57,12 @@ fn scalar_values_match_the_native_real_function() -> Result {
 fn undefined_or_nonfinite_values_fail_during_evaluation() -> Result {
     let x = -8.;
     let lab = load();
-    let wasm = lab.open(&Ruleset::only(&["normal"]), Point { x, y: 0. })?;
+    let wasm = lab.bind(&Ruleset::only(&["normal"]), Point { x, y: 0. })?;
     for source in ["x^.5", "1/(x+8)", "(x+8)^-2", "exp(-99x)"] {
         assert_eq!(parse_real(source)?(x), None, "{source}");
         let error = wasm.evaluate("normal", source).unwrap_err();
         assert!(
-            matches!(error, SubmitError::Evaluation(_)),
+            matches!(error, EvalError::Evaluation(_)),
             "{source} {error}"
         );
     }
@@ -72,7 +72,7 @@ fn undefined_or_nonfinite_values_fail_during_evaluation() -> Result {
 #[test]
 fn both_parsers_mark_the_same_character_in_the_original_input() -> Result {
     let lab = load();
-    let wasm = lab.open(&Ruleset::only(&["normal"]), Point { x: 0., y: 0. })?;
+    let wasm = lab.bind(&Ruleset::only(&["normal"]), Point { x: 0., y: 0. })?;
     for (source, position) in [
         ("x^-", 4),
         ("x^　)", 4),
@@ -92,7 +92,7 @@ fn both_parsers_mark_the_same_character_in_the_original_input() -> Result {
             .err()
             .unwrap_or_else(|| panic!("Rust 意外接受 {source:?}"));
         let error = wasm.evaluate("normal", source).unwrap_err();
-        let SubmitError::Parse(message) = error else {
+        let EvalError::Parse(message) = error else {
             panic!("Wasm 应在解析阶段拒绝 {source:?}，实际为{error}");
         };
         for (parser, error) in [("Rust", native), ("Wasm", message)] {

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gwu_framework::{Ruleset, SubmitError};
+use gwu_expressions::{EvalError, Ruleset};
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 use serde_json::Value;
@@ -82,26 +82,24 @@ fn main() -> Result<()> {
             Lab::load(&basic, None, &mut cache)
         })?;
         assert_eq!(cache.len(), 2);
-        let mut room = t.measure("2 首次开房 open (+0)", || lab.open(&rules, POINT))?;
-        let answer = t
-            .measure("3 单次提交 submit (+0)", || {
-                room.submit("normal", INPUT)
-            })?
-            .result;
+        let pipelines = t.measure("2 首次绑定 bind (+0)", || lab.bind(&rules, POINT))?;
+        let answer = t.measure("3 单次求值 evaluate (+0)", || {
+            pipelines.evaluate("normal", INPUT)
+        })?;
         assert_eq!(answer.value, 512.);
-        let mut other = t.measure("4 再次开房 open (+0)", || lab.open(&rules, POINT))?;
-        t.measure("5 修改规则 start_round，禁用 ^ (+0)", || {
-            other.start_round(&limited)
+        let mut other = t.measure("4 再次绑定 bind (+0)", || lab.bind(&rules, POINT))?;
+        t.measure("5 修改规则 configure，禁用 ^ (+0)", || {
+            other.configure(&limited)
         })?;
         assert!(matches!(
-            other.submit("normal", INPUT),
-            Err(SubmitError::Parse(_))
+            other.evaluate("normal", INPUT),
+            Err(EvalError::Parse(_))
         ));
-        let alternative = other.submit("normal", "x**3**2")?.result;
+        let alternative = other.evaluate("normal", "x**3**2")?;
         assert_eq!(alternative.postfix, answer.postfix);
         assert_eq!(alternative.value, answer.value);
         assert_ne!(alternative.sites, answer.sites);
-        assert_eq!(room.submit("normal", INPUT)?.result, answer);
+        assert_eq!(pipelines.evaluate("normal", INPUT)?, answer);
         assert_eq!(cache.len(), 2);
 
         let warm = t.measure("6 同配置再次装配 load (+0)", || {
@@ -109,16 +107,13 @@ fn main() -> Result<()> {
         })?;
         assert_eq!(cache.len(), 2);
         assert_eq!(warm.snapshot(), lab.snapshot());
-        assert_eq!(
-            warm.open(&rules, POINT)?.submit("normal", INPUT)?.result,
-            answer
-        );
+        assert_eq!(warm.bind(&rules, POINT)?.evaluate("normal", INPUT)?, answer);
         let swapped = t.measure("7 仅更换求值器后装配 load (+1)", || {
             Lab::load(&extended, None, &mut cache)
         })?;
         assert_eq!(cache.len(), 3);
         assert_eq!(
-            swapped.open(&rules, POINT)?.submit("normal", INPUT)?.result,
+            swapped.bind(&rules, POINT)?.evaluate("normal", INPUT)?,
             answer
         );
     }

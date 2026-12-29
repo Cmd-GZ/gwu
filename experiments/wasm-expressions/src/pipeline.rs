@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use gwu_framework::{Associativity, Fixity, Function, Grammar, Implementation, ParserTable};
+use gwu_expressions::{Associativity, Fixity, Function, Grammar, Implementation, ParserTable};
 use gwu_wasm_host::Guest;
 
 use crate::{Answer, Modules, Point, Site, pack, sites};

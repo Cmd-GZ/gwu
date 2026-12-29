@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path};
 
-use gwu_framework::{Core, Function, Mode};
+use gwu_expressions::{Function, Mode, Plan};
 use gwu_wasm_host::{Cache, Guest, MAX_MODULE};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -184,30 +184,33 @@ pub fn load<C, V>(
         .canonicalize()
         .map_err(|e| format!("{}，{e}", root.display()))?;
     let locked = lock.is_some();
-    let manifest = root.join("core.json");
-    let path = lock.unwrap_or(&manifest);
+    let manifest_path = root.join("core.json");
+    let path = lock.unwrap_or(&manifest_path);
     let limit = if locked { MAX_LOCK } else { MAX_JSON };
-    let mut plan: Manifest = serde_json::from_slice(&read(path, limit)?)
+    let mut manifest: Manifest = serde_json::from_slice(&read(path, limit)?)
         .map_err(|e| format!("{}，{e}", path.display()))?;
-    if plan.version != 1 || !pack::identifier(&plan.id) || !(1..=16).contains(&plan.modes.len()) {
-        return Err("需要第一版声明、有效 Core ID 和 1 到 16 个模式".into());
+    if manifest.version != 1
+        || !pack::identifier(&manifest.id)
+        || !(1..=16).contains(&manifest.modes.len())
+    {
+        return Err("需要第一版声明、有效的表达式方案 ID 和 1 到 16 个模式".into());
     }
-    if locked && plan.defaults.is_some() {
+    if locked && manifest.defaults.is_some() {
         return Err("锁定清单不能依赖默认项".into());
     }
-    unique("模式", plan.modes.iter().map(|m| m.id.as_str()))?;
-    unique("模块", plan.modules.iter().map(|m| m.id.as_str()))?;
-    unique("函数包", plan.packs.iter().map(|p| p.id.as_str()))?;
-    let defaults = plan.defaults.take().unwrap_or_default();
+    unique("模式", manifest.modes.iter().map(|m| m.id.as_str()))?;
+    unique("模块", manifest.modules.iter().map(|m| m.id.as_str()))?;
+    unique("函数包", manifest.packs.iter().map(|p| p.id.as_str()))?;
+    let defaults = manifest.defaults.take().unwrap_or_default();
     let mut registry = Modules::default();
-    let mut core = Core {
-        id: plan.id.clone(),
+    let mut plan = Plan {
+        id: manifest.id.clone(),
         modes: Vec::new(),
     };
     let mut guests = BTreeMap::new();
     let mut packs = BTreeMap::<String, Vec<Function<String>>>::new();
-    for mode in &mut plan.modes {
-        let context = format!("Core「{}」模式「{}」", plan.id, mode.id);
+    for mode in &mut manifest.modes {
+        let context = format!("表达式方案「{}」模式「{}」", manifest.id, mode.id);
         if locked && (mode.parser.is_none() || mode.packs.is_none()) {
             return Err(format!("{context}，锁定清单未写明解析器或函数包"));
         }
@@ -224,7 +227,7 @@ pub fn load<C, V>(
                 "{context}，解析器「{parser}」与求值器「{}」中的模块「{id}」",
                 mode.evaluator
             );
-            let module = plan
+            let module = manifest
                 .modules
                 .iter_mut()
                 .find(|m| m.id == *id)
@@ -258,7 +261,7 @@ pub fn load<C, V>(
         for id in selected.iter() {
             let path = format!("{context}，函数包「{id}」");
             if !packs.contains_key(id) {
-                let package = plan
+                let package = manifest
                     .packs
                     .iter_mut()
                     .find(|p| p.id == *id)
@@ -274,7 +277,7 @@ pub fn load<C, V>(
             pipeline::check_pack(&guests[&mode.evaluator], &packs[id])
                 .map_err(|e| format!("{path}与求值器「{}」不匹配，{e}", mode.evaluator))?;
         }
-        core.modes.push(Mode {
+        plan.modes.push(Mode {
             id: mode.id.clone(),
             title: mode.title.clone(),
             parser: Some(parser.clone()),
@@ -283,15 +286,18 @@ pub fn load<C, V>(
             required_functions: mode.required_functions.clone(),
         });
     }
-    plan.modules.retain(|m| guests.contains_key(&m.id));
-    plan.packs.retain(|p| packs.contains_key(&p.id));
-    let snapshot = serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?;
+    manifest.modules.retain(|m| guests.contains_key(&m.id));
+    manifest.packs.retain(|p| packs.contains_key(&p.id));
+    let snapshot = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
     if snapshot.len() + 1 > MAX_LOCK {
-        return Err(format!("Core「{}」的锁定清单展开后超过 1 MiB", plan.id));
+        return Err(format!(
+            "表达式方案「{}」的锁定清单展开后超过 1 MiB",
+            manifest.id
+        ));
     }
     Ok(Lab {
         registry,
-        core,
+        plan,
         snapshot,
     })
 }

@@ -35,7 +35,7 @@ pub fn validate(points: &[Point]) -> Result<(), String> {
     points.iter().try_for_each(Point::validate)
 }
 
-/// 借用当前提交已绑定的程序。调用者只决定取哪些点，不持有 Wasm 实例。
+/// 借用当前表达式已绑定的程序。调用者只决定取哪些点，不持有 Wasm 实例。
 pub struct Sampler<'a> {
     guest: &'a Guest,
     program: &'a str,

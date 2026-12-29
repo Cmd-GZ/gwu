@@ -1,5 +1,5 @@
 //! sites/v1 的记录按后缀应用顺序排列。位置以 Unicode 字符计，右端不含。
-use gwu_framework::{Fixity, Position, Spelling};
+use gwu_expressions::{Fixity, Position, Spelling};
 use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,7 +105,7 @@ pub(crate) fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwu_framework::Associativity::Left;
+    use gwu_expressions::Associativity::Left;
 
     #[test]
     fn unicode_sites_follow_applications_including_implicit_products() {

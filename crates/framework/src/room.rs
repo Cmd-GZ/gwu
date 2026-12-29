@@ -1,119 +1,183 @@
 use std::collections::BTreeMap;
-use std::fmt;
-use std::rc::Rc;
 
-use crate::registry::{Active, Binding};
-use crate::{Ruleset, Symbol};
+use crate::{Change, Interface, Module, Ruleset, Task};
 
-/// 只公布本局可用的模式和记法，客户端不需要知道模块名。
-pub struct OfferedMode<'a> {
-    pub id: &'a str,
-    pub title: &'a str,
-    pub symbols: &'a [Symbol],
+#[derive(Debug, PartialEq)]
+pub struct Offer<P> {
+    pub id: String,
+    pub interface: Interface,
+    pub meta: Option<P>,
 }
 
-#[derive(Debug)]
-pub struct Receipt<O> {
-    /// 房间内单调递增，切换规则时不重置。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stream {
+    pub id: String,
+    pub output: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Receipt<P> {
     pub id: u64,
-    pub result: O,
+    pub result: P,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum SubmitError {
-    Unavailable(String),
-    Parse(String),
-    Evaluation(String),
-    IdExhausted,
+#[derive(Debug, PartialEq)]
+pub struct Event<P> {
+    pub tick: u64,
+    pub stream: String,
+    pub payload: P,
 }
 
-impl fmt::Display for SubmitError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unavailable(mode) => write!(f, "本局未开放模式「{mode}」"),
-            Self::Parse(message) => write!(f, "解析失败，{message}"),
-            Self::Evaluation(message) => write!(f, "求值失败，{message}"),
-            Self::IdExhausted => f.write_str("房间操作编号已耗尽"),
+pub(crate) struct Slot<'a, S, P> {
+    pub action: String,
+    pub interface: Interface,
+    pub modules: Vec<Box<dyn Module<S, P> + 'a>>,
+}
+
+impl<S, P> Slot<'_, S, P> {
+    /// 后续模块使用同一次调用的候选状态，任意一步失败会丢弃前面各步的变化。
+    fn run(&self, state: &S, mut payload: P) -> Result<Change<S, P>, String> {
+        let mut next = None;
+        for module in &self.modules {
+            let change = module.apply(next.as_ref().unwrap_or(state), payload)?;
+            if change.next.is_some() {
+                next = change.next;
+            }
+            payload = change.payload;
         }
+        Ok(Change { next, payload })
     }
 }
 
-impl std::error::Error for SubmitError {}
+pub(crate) struct Job<'a, S, P> {
+    pub stream: Stream,
+    pub task: Box<dyn Task<S, P> + 'a>,
+}
 
-/// 一个本地房间，只有一个允许提交的本地玩家。
-pub struct Room<'a, C, O, F> {
-    bindings: BTreeMap<String, Binding<'a, C, O, F>>,
-    active: BTreeMap<String, Rc<Active<F>>>,
-    context: C,
+/// 动作和任务共享当前房间的状态。提交编号和时钟独立，外部输入不能指定这些值。
+pub struct Room<'a, S, P> {
+    core: String,
+    slots: Vec<Slot<'a, S, P>>,
+    indices: BTreeMap<String, usize>,
+    enabled: Vec<bool>,
+    jobs: Vec<Job<'a, S, P>>,
+    state: S,
+    clock: u64,
     last_id: u64,
 }
 
-impl<'a, C, O, F: Clone> Room<'a, C, O, F> {
+impl<'a, S, P> Room<'a, S, P> {
     pub(crate) fn new(
-        bindings: BTreeMap<String, Binding<'a, C, O, F>>,
-        rules: &Ruleset,
-        context: C,
-    ) -> Result<Self, String> {
-        let mut room = Self {
-            bindings,
-            active: BTreeMap::new(),
-            context,
+        core: String,
+        slots: Vec<Slot<'a, S, P>>,
+        indices: BTreeMap<String, usize>,
+        enabled: Vec<bool>,
+        jobs: Vec<Job<'a, S, P>>,
+        state: S,
+    ) -> Self {
+        Self {
+            core,
+            slots,
+            indices,
+            enabled,
+            jobs,
+            state,
+            clock: 0,
             last_id: 0,
-        };
-        room.start_round(rules)?;
-        Ok(room)
+        }
     }
 
-    /// 全部新规则校验通过后才替换生效表。失败时原局仍可继续。
-    pub fn start_round(&mut self, rules: &Ruleset) -> Result<(), String> {
-        if rules.modes.is_empty() {
-            return Err("本局至少需要一种模式".into());
-        }
-        let mut next = BTreeMap::new();
-        for rule in &rules.modes {
-            let id = &rule.id;
-            let binding = self
-                .bindings
-                .get(id)
-                .ok_or_else(|| format!("Core 未声明模式「{id}」"))?;
-            let effective = binding
-                .prepare(rule)
-                .map_err(|err| format!("模式「{id}」，{err}"))?;
-            if next.insert(id.clone(), effective).is_some() {
-                return Err(format!("本局重复指定模式「{id}」"));
-            }
-        }
-        self.active = next;
+    pub fn core(&self) -> &str {
+        &self.core
+    }
+
+    pub fn state(&self) -> &S {
+        &self.state
+    }
+
+    pub fn clock(&self) -> u64 {
+        self.clock
+    }
+
+    pub fn set_rules(&mut self, rules: &Ruleset) -> Result<(), String> {
+        self.enabled = rules.resolve(&self.indices)?;
         Ok(())
     }
 
-    pub fn modes(&self) -> impl Iterator<Item = OfferedMode<'_>> {
-        self.active.iter().map(|(id, effective)| OfferedMode {
+    fn resolve(&self, action: &str) -> Result<&Slot<'a, S, P>, String> {
+        self.indices
+            .get(action)
+            .filter(|&&i| self.enabled[i])
+            .map(|&i| &self.slots[i])
+            .ok_or_else(|| format!("本局未开放动作「{action}」"))
+    }
+
+    pub fn offers(&self) -> Vec<Offer<P>> {
+        self.slots
+            .iter()
+            .zip(&self.enabled)
+            .filter(|(_, enabled)| **enabled)
+            .map(|(slot, _)| Offer {
+                id: slot.action.clone(),
+                interface: slot.interface.clone(),
+                meta: slot.modules[0].metadata(&self.state),
+            })
+            .collect()
+    }
+
+    pub fn streams(&self) -> impl Iterator<Item = &Stream> {
+        self.jobs.iter().map(|job| &job.stream)
+    }
+
+    pub fn preview(&self, action: &str, payload: P) -> Result<P, String> {
+        let slot = self.resolve(action)?;
+        if !slot.interface.preview {
+            return Err(format!("动作「{action}」未开放预览"));
+        }
+        Ok(slot.run(&self.state, payload)?.payload)
+    }
+
+    pub fn submit(&mut self, action: &str, payload: P) -> Result<Receipt<P>, String> {
+        let slot = self.resolve(action)?;
+        let id = self.last_id.checked_add(1).ok_or("房间操作编号已耗尽")?;
+        let change = slot.run(&self.state, payload)?;
+        if let Some(next) = change.next {
+            self.state = next;
+        }
+        self.last_id = id;
+        Ok(Receipt {
             id,
-            title: &self.bindings[id].title,
-            symbols: &effective.table.symbols,
+            result: change.payload,
         })
     }
 
-    /// 只读求值和正式提交共用当前词表、模式准入和上下文。
-    pub fn evaluate(&self, mode: &str, text: &str) -> Result<O, SubmitError> {
-        let active = self
-            .active
-            .get(mode)
-            .ok_or_else(|| SubmitError::Unavailable(mode.into()))?;
-        let binding = &self.bindings[mode];
-        let parsed = (active.parse)(text, &active.table.functions).map_err(SubmitError::Parse)?;
-        (binding.evaluate)(&self.context, parsed, &active.table.by_id)
-            .map_err(SubmitError::Evaluation)
-    }
-
-    pub fn submit(&mut self, mode: &str, text: &str) -> Result<Receipt<O>, SubmitError> {
-        let id = self
-            .last_id
-            .checked_add(1)
-            .ok_or(SubmitError::IdExhausted)?;
-        let result = self.evaluate(mode, text)?;
-        self.last_id = id;
-        Ok(Receipt { id, result })
+    /// 即使没有任何公开动作，宿主也可继续推进。任务按 Core 声明顺序读取
+    /// 本步前面产生的状态。整步失败时，状态、时钟与对外事件都不变。
+    pub fn tick(&mut self) -> Result<Vec<Event<P>>, String> {
+        let tick = self.clock.checked_add(1).ok_or("房间时钟已耗尽")?;
+        let mut next = None;
+        let mut events = Vec::new();
+        for job in &self.jobs {
+            let state = next.as_ref().unwrap_or(&self.state);
+            let change = job
+                .task
+                .tick(state, tick)
+                .map_err(|e| format!("事件流「{}」在第 {tick} 步失败，{e}", job.stream.id))?;
+            if change.next.is_some() {
+                next = change.next;
+            }
+            if let Some(payload) = change.payload {
+                events.push(Event {
+                    tick,
+                    stream: job.stream.id.clone(),
+                    payload,
+                });
+            }
+        }
+        if let Some(state) = next {
+            self.state = state;
+        }
+        self.clock = tick;
+        Ok(events)
     }
 }

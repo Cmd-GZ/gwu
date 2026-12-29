@@ -100,7 +100,7 @@ pub struct ParserTable<'a> {
     pub reserved: &'a [(String, Fixity)],
 }
 
-/// 求值器按稳定 ID 查找本局仍有可用记法的实现。
+/// 求值器按稳定 ID 查找当前仍有可用记法的实现。
 #[derive(Clone, Debug)]
 pub struct Implementation<F> {
     pub arity: u8,

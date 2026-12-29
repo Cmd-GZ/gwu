@@ -1,7 +1,7 @@
 mod common;
 
 use common::Fixture;
-use gwu_framework::{Position, Room, Ruleset, SubmitError};
+use gwu_expressions::{EvalError, Pipelines, Position, Ruleset};
 use gwu_wasm_expressions::{Answer, Lab, Point};
 use gwu_wasm_host::Cache;
 use serde_json::json;
@@ -10,11 +10,11 @@ use std::path::Path;
 const POINT: Point = Point { x: -3., y: 2. };
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
-fn reject(room: &Room<'_, Point, Answer, String>, sources: &[&str]) {
+fn reject(pipelines: &Pipelines<'_, Point, Answer, String>, sources: &[&str]) {
     for source in sources {
-        let result = room.evaluate("lab", source);
+        let result = pipelines.evaluate("lab", source);
         assert!(
-            matches!(result, Err(SubmitError::Parse(_))),
+            matches!(result, Err(EvalError::Parse(_))),
             "{source}: {result:?}"
         );
     }
@@ -28,9 +28,9 @@ fn hiding_a_call_preserves_prefix_factors_and_their_sites() -> Result {
         &mut Cache::new(),
     )?;
     let full = Ruleset::only(&["lab"]);
-    let mut room = lab.open(&full, POINT)?;
-    let number = room.evaluate("lab", "2abs x")?;
-    let atom = room.evaluate("lab", "xabs x")?;
+    let mut pipelines = lab.bind(&full, POINT)?;
+    let number = pipelines.evaluate("lab", "2abs x")?;
+    let atom = pipelines.evaluate("lab", "xabs x")?;
     assert_eq!(number.value, 6.);
     assert_eq!(atom.value, -9.);
     for answer in [&number, &atom] {
@@ -45,26 +45,26 @@ fn hiding_a_call_preserves_prefix_factors_and_their_sites() -> Result {
 
     let mut rules = full.clone();
     rules.modes[0].disabled_forms = vec![("abs".into(), Position::Call)];
-    room.start_round(&rules)?;
-    assert_eq!(room.evaluate("lab", "2abs x")?, number);
-    assert_eq!(room.evaluate("lab", "xabs x")?, atom);
-    reject(&room, &["abs(x)", "2abs (x)", "xabs(x)"]);
+    pipelines.configure(&rules)?;
+    assert_eq!(pipelines.evaluate("lab", "2abs x")?, number);
+    assert_eq!(pipelines.evaluate("lab", "xabs x")?, atom);
+    reject(&pipelines, &["abs(x)", "2abs (x)", "xabs(x)"]);
 
     rules.modes[0]
         .disabled_forms
         .push(("-".into(), Position::Infix));
-    room.start_round(&rules)?;
-    assert_eq!(room.evaluate("lab", "2abs -x")?.value, 6.);
-    reject(&room, &["x-y", "2 -x", "x-(y)"]);
+    pipelines.configure(&rules)?;
+    assert_eq!(pipelines.evaluate("lab", "2abs -x")?.value, 6.);
+    reject(&pipelines, &["x-y", "2 -x", "x-(y)"]);
 
     rules.modes[0].disabled_forms = vec![("abs".into(), Position::Prefix)];
-    room.start_round(&rules)?;
-    assert_eq!(room.evaluate("lab", "2abs(x)")?.value, 6.);
-    assert_eq!(room.evaluate("lab", "xabs(x)")?.value, -9.);
-    reject(&room, &["2abs x", "xabs x"]);
-    room.start_round(&full)?;
-    assert_eq!(room.evaluate("lab", "xabs x")?, atom);
-    assert_eq!(room.evaluate("lab", "xabs(x)")?.value, -9.);
+    pipelines.configure(&rules)?;
+    assert_eq!(pipelines.evaluate("lab", "2abs(x)")?.value, 6.);
+    assert_eq!(pipelines.evaluate("lab", "xabs(x)")?.value, -9.);
+    reject(&pipelines, &["2abs x", "xabs x"]);
+    pipelines.configure(&full)?;
+    assert_eq!(pipelines.evaluate("lab", "xabs x")?, atom);
+    assert_eq!(pipelines.evaluate("lab", "xabs(x)")?.value, -9.);
     Ok(())
 }
 
@@ -86,14 +86,14 @@ fn alias_factors_require_both_implicit_multiplication_and_an_active_form() -> Re
     let lab = Lab::load(&fixture.root, None, &mut Cache::new())?;
     let mut rules = Ruleset::only(&["lab"]);
     rules.modes[0].disabled_forms = vec![("mag".into(), Position::Call)];
-    let mut room = lab.open(&rules, POINT)?;
-    assert_eq!(room.evaluate("lab", "xmag x")?.value, -9.);
+    let mut pipelines = lab.bind(&rules, POINT)?;
+    assert_eq!(pipelines.evaluate("lab", "xmag x")?.value, -9.);
     for hidden in ["*", "mag"] {
         rules.modes[0].disabled_symbols = vec![hidden.into()];
-        room.start_round(&rules)?;
-        assert_eq!(room.evaluate("lab", "abs(x)")?.value, 3.);
-        assert_eq!(room.evaluate("lab", "mag x").is_ok(), hidden == "*");
-        reject(&room, &["2mag x", "xmag x", "2mag(x)", "xmag(x)"]);
+        pipelines.configure(&rules)?;
+        assert_eq!(pipelines.evaluate("lab", "abs(x)")?.value, 3.);
+        assert_eq!(pipelines.evaluate("lab", "mag x").is_ok(), hidden == "*");
+        reject(&pipelines, &["2mag x", "xmag x", "2mag(x)", "xmag(x)"]);
     }
     Ok(())
 }

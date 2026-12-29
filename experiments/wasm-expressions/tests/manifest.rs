@@ -1,7 +1,7 @@
 mod common;
 
 use common::Fixture;
-use gwu_framework::Ruleset;
+use gwu_expressions::Ruleset;
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 use serde_json::{Value, json};
@@ -21,23 +21,23 @@ fn named<'a>(items: &'a mut Value, id: &str) -> &'a mut Value {
         .unwrap_or_else(|| panic!("找不到 {id}"))
 }
 
-// 只开放 normal，其他模式的模块和完整词表也必须在开房前通过校验。
+// 只开放 normal，其他模式的模块和完整词表也必须在绑定前通过校验。
 fn reject(fixture: &Fixture, cache: &mut Cache, lock: Option<&Path>, expected: &[&str]) {
     let error = Lab::load(&fixture.root, lock, cache)
-        .and_then(|lab| lab.open(&Ruleset::only(&["normal"]), POINT).map(drop))
-        .expect_err("无效声明仍能开房");
+        .and_then(|lab| lab.bind(&Ruleset::only(&["normal"]), POINT).map(drop))
+        .expect_err("无效声明仍能绑定");
     for part in expected {
         assert!(error.contains(part), "缺少 {part:?}，实际错误为 {error}");
     }
 }
 
 #[test]
-fn upgraded_defaults_leave_the_live_room_and_saved_snapshot_unchanged() -> Result {
+fn upgraded_defaults_leave_the_live_binding_and_saved_snapshot_unchanged() -> Result {
     let fixture = Fixture::new();
     let mut cache = Cache::new();
     let original = Lab::load(&fixture.root, None, &mut cache)?;
     let rules = Ruleset::only(&["normal"]);
-    let live = original.open(&rules, POINT)?;
+    let live = original.bind(&rules, POINT)?;
     assert_eq!(live.evaluate("normal", "2^3^2")?.value, 512.);
     assert_eq!(cache.len(), 3);
     let lock = fixture.root.join("frozen.json");
@@ -52,12 +52,12 @@ fn upgraded_defaults_leave_the_live_room_and_saved_snapshot_unchanged() -> Resul
     core["defaults"]["packs"] = json!(["real", "left"]);
     fixture.write("core.json", &core);
     let upgraded = Lab::load(&fixture.root, None, &mut cache)?;
-    let room = upgraded.open(&upgraded.all_modes(), POINT)?;
-    assert_eq!(room.evaluate("normal", "2^3^2")?.value, 64.);
-    assert_eq!(room.evaluate("lab", "2^3^2")?.value, 512.);
+    let pipelines = upgraded.bind(&upgraded.all_modes(), POINT)?;
+    assert_eq!(pipelines.evaluate("normal", "2^3^2")?.value, 64.);
+    assert_eq!(pipelines.evaluate("lab", "2^3^2")?.value, 512.);
 
     let restored = Lab::load(&fixture.root, Some(&lock), &mut cache)?;
-    let replay = restored.open(&rules, POINT)?;
+    let replay = restored.bind(&rules, POINT)?;
     assert_eq!(replay.evaluate("normal", "2^3^2")?.value, 512.);
     assert_eq!(live.evaluate("normal", "2^3^2")?.value, 512.);
     assert_eq!(cache.len(), 3);
@@ -82,9 +82,9 @@ fn a_near_limit_manifest_can_reopen_its_larger_snapshot() -> Result {
     fs::write(&lock, lab.snapshot())?;
 
     let replay = Lab::load(&fixture.root, Some(&lock), &mut cache)?;
-    let room = replay.open(&Ruleset::only(&["normal"]), POINT)?;
-    assert_eq!(room.modes().next().unwrap().title.len(), title_len);
-    assert_eq!(room.evaluate("normal", "2^3^2")?.value, 512.);
+    let pipelines = replay.bind(&Ruleset::only(&["normal"]), POINT)?;
+    assert_eq!(pipelines.modes().next().unwrap().title.len(), title_len);
+    assert_eq!(pipelines.evaluate("normal", "2^3^2")?.value, 512.);
     Ok(())
 }
 
@@ -116,8 +116,8 @@ fn replacing_one_module_at_the_same_path_rebinds_only_that_module() -> Result {
     core["defaults"]["packs"] = json!(["real", "right", "extra"]);
     fixture.write("core.json", &core);
     let upgraded = Lab::load(&fixture.root, None, &mut cache)?;
-    let room = upgraded.open(&upgraded.all_modes(), POINT)?;
-    assert_eq!(room.evaluate("normal", "blend(2,6,.25)")?.value, 3.);
+    let pipelines = upgraded.bind(&upgraded.all_modes(), POINT)?;
+    assert_eq!(pipelines.evaluate("normal", "blend(2,6,.25)")?.value, 3.);
     assert_eq!(cache.len(), 3);
     Ok(())
 }
@@ -142,9 +142,9 @@ fn explicit_selections_never_fall_back_to_defaults() -> Result {
     named(&mut core["modes"], "normal")["packs"] = json!([]);
     fixture.write("core.json", &core);
     let lab = Lab::load(&fixture.root, None, &mut cache)?;
-    let room = lab.open(&Ruleset::only(&["normal"]), POINT)?;
-    assert!(room.modes().next().unwrap().symbols.is_empty());
-    assert!(room.evaluate("normal", "2^3").is_err());
+    let pipelines = lab.bind(&Ruleset::only(&["normal"]), POINT)?;
+    assert!(pipelines.modes().next().unwrap().symbols.is_empty());
+    assert!(pipelines.evaluate("normal", "2^3").is_err());
     Ok(())
 }
 

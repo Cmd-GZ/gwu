@@ -1,0 +1,11 @@
+[package]
+name = "gwu-plot-protocol"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }

@@ -1,8 +1,20 @@
-# 实验共享一套运行时，普通房间和客户端不引入 Wasm 引擎。
+# 各实验依赖公共层。根工作区不需要这些包或它们的工具链。
 [workspace]
-members = ["wasm-host", "wasm-powers", "wasm-expressions"]
+members = [
+    "complex-fields",
+    "expressions",
+    "local",
+    "plot-client",
+    "plot-protocol",
+    "wasm-host",
+    "wasm-powers",
+    "wasm-expressions",
+]
 resolver = "3"
 
+[workspace.package]
+edition = "2024"
+
 [workspace.dependencies]
-gwu-framework = { path = "../crates/framework" }
+gwu-expressions = { path = "expressions" }
 gwu-wasm-host = { path = "wasm-host" }

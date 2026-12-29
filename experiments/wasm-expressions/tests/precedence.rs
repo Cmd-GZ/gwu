@@ -1,4 +1,4 @@
-use gwu_framework::{Ruleset, SubmitError};
+use gwu_expressions::{EvalError, Ruleset};
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 use std::path::Path;
@@ -18,7 +18,7 @@ fn load() -> Lab {
 #[test]
 fn prefix_call_and_postfix_bind_at_different_levels() -> Result {
     let lab = load();
-    let room = lab.open(&Ruleset::only(&["lab", "left"]), POINT)?;
+    let pipelines = lab.bind(&Ruleset::only(&["lab", "left"]), POINT)?;
     // 这三种分组都得到 64，必须核对实际的函数应用顺序。
     for (source, expected) in [
         (
@@ -34,7 +34,7 @@ fn prefix_call_and_postfix_bind_at_different_levels() -> Result {
             "@real.x/0 @real.neg/1 @lab.abs/1 @lab.square/1 @lab.y/0 @real.pow/2",
         ),
     ] {
-        let answer = room.evaluate("lab", source)?;
+        let answer = pipelines.evaluate("lab", source)?;
         assert_eq!(answer.postfix, expected, "{source}");
         assert_eq!(answer.value, 64., "{source}");
     }
@@ -44,17 +44,21 @@ fn prefix_call_and_postfix_bind_at_different_levels() -> Result {
         ("blend(x<y,y<x,.25)+⌊|.5-y|⌋", 2.75),
         ("\u{0085}.5x\u{2028}+\u{2029}1.\u{3000}", 2.),
     ] {
-        assert_eq!(room.evaluate("lab", source)?.value, expected, "{source:?}");
+        assert_eq!(
+            pipelines.evaluate("lab", source)?.value,
+            expected,
+            "{source:?}"
+        );
     }
-    assert_eq!(room.evaluate("left", "2**3^2")?.value, 64.);
-    assert_eq!(room.evaluate("lab", "2**3^2")?.value, 512.);
+    assert_eq!(pipelines.evaluate("left", "2**3^2")?.value, 64.);
+    assert_eq!(pipelines.evaluate("lab", "2**3^2")?.value, 512.);
     Ok(())
 }
 
 #[test]
 fn invalid_operands_arguments_and_delimiters_report_the_offending_character() -> Result {
     let lab = load();
-    let room = lab.open(&Ruleset::only(&["lab"]), POINT)?;
+    let pipelines = lab.bind(&Ruleset::only(&["lab"]), POINT)?;
     for (source, position) in [
         ("2sin_2(x)", 2),
         ("x𝒙", 1),
@@ -67,9 +71,9 @@ fn invalid_operands_arguments_and_delimiters_report_the_offending_character() ->
         ("⌊|x⌋|", 4),
         ("|⌊x|⌋", 4),
     ] {
-        let error = room.evaluate("lab", source).unwrap_err();
+        let error = pipelines.evaluate("lab", source).unwrap_err();
         assert!(
-            matches!(&error, SubmitError::Parse(msg) if msg.starts_with(&format!("第 {position} 个字符处"))),
+            matches!(&error, EvalError::Parse(msg) if msg.starts_with(&format!("第 {position} 个字符处"))),
             "{source:?} {error}"
         );
     }
@@ -81,7 +85,7 @@ fn invalid_operands_arguments_and_delimiters_report_the_offending_character() ->
 #[test]
 fn every_pair_of_infix_spellings_groups_by_precedence_then_associativity() -> Result {
     let lab = load();
-    let room = lab.open(&Ruleset::only(&["lab"]), POINT)?;
+    let pipelines = lab.bind(&Ruleset::only(&["lab"]), POINT)?;
     let operators = [
         ("<", 10, "@lab.lt/2"),
         ("+", 20, "@real.add/2"),
@@ -104,7 +108,7 @@ fn every_pair_of_infix_spellings_groups_by_precedence_then_associativity() -> Re
             } else {
                 format!("#4 #2 #3 {second} {first}")
             };
-            let answer = room
+            let answer = pipelines
                 .evaluate("lab", &source)
                 .unwrap_or_else(|e| panic!("{source}: {e}"));
             assert_eq!(answer.postfix, expected, "{source}");

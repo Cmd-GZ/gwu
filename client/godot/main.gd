@@ -62,7 +62,8 @@ func _ready() -> void:
 	_setup()
 	resized.connect(_layout)
 	_controls()
-	link.received.connect(_response)
+	link.joined.connect(_joined)
+	link.evaluated.connect(_evaluated)
 	link.failed.connect(_failure)
 	var pack := ""
 	for arg in OS.get_cmdline_user_args():
@@ -359,13 +360,21 @@ func _failure(reason: String) -> void:
 	_controls()
 
 
+func _joined(room: String, available: Array) -> void:
+	room_label.text = room
+	room_label.tooltip_text = room
+	modes = available
+	mode = {}
+	_select(0)
+
+
 func _select(index: int) -> void:
 	if not mode.is_empty() and modes[index].id == mode.id:
 		return
 	mode = modes[index]
 	_shortcuts()
 	mode_button.text = mode.title + ("     " if modes.size() > 1 else "")
-	plane.configure(mode.get("plot", {}))
+	plane.configure(mode.plot)
 	_set_expression("")
 
 
@@ -376,8 +385,7 @@ func _shortcuts() -> void:
 	for entry in mode.symbols:
 		if entry.text.length() > 3:
 			continue
-		var caption := str({"*":"×", "-":"−", "(":"( )"}.get(entry.text, entry.text))
-		var key := Ink.button(caption, entry.description, _insert.bind(entry))
+		var key := Ink.button(entry.text, entry.description, _insert.bind(entry.text))
 		key.size_flags_horizontal = SIZE_EXPAND_FILL
 		key.add_theme_font_override("font", Ink.ROMAN)
 		key.add_theme_font_size_override("font_size", 20)
@@ -400,7 +408,7 @@ func _edited(text: String, immediate := false) -> void:
 	formula.display(mode.get("plot", {}).get("notation", ""), text)
 	_message("")
 	_controls()
-	if fire.disabled:
+	if fire.disabled or not mode.preview:
 		return
 	if immediate:
 		_preview()
@@ -410,7 +418,7 @@ func _edited(text: String, immediate := false) -> void:
 
 func _preview() -> void:
 	if not fire.disabled:
-		link.send({"type":"preview", "mode":mode.id, "expression":editor.text})
+		link.evaluate(mode.id, editor.text, true)
 
 
 func _fire() -> void:
@@ -420,51 +428,34 @@ func _fire() -> void:
 	submitting = true
 	_controls()
 	_message("")
-	link.send({"type":"submit", "mode":mode.id, "expression":editor.text})
+	link.evaluate(mode.id, editor.text, false)
 	if mobile:
 		editor.release_focus()
 
 
-func _response(request: Dictionary, reply: Dictionary) -> void:
-	if request.type == "preview" and (submitting or mode.is_empty()
-			or request.mode != mode.id or request.expression != editor.text):
+func _evaluated(action: String, text: String, preview: bool, curve: Dictionary, reason: String) -> void:
+	if mode.is_empty() or action != mode.id:
 		return
-	if request.type == "submit":
+	if preview:
+		if submitting or text != editor.text:
+			return
+	else:
 		submitting = false
-		if request.expression != editor.text:
+		if text != editor.text:
 			# 提交后又改了输入，只预览新的表达式。
 			_edited(editor.text)
 			return
-	match reply.type:
-		"rooms":
-			if reply.rooms.size() == 1:
-				link.send({"type":"join", "room":reply.rooms.front()})
-			else:
-				_failure("本地服务应提供一个房间，实际收到 %d 个" % reply.rooms.size())
-		"joined":
-			room_label.text = reply.room
-			room_label.tooltip_text = reply.room
-			modes = reply.modes
-			if modes.is_empty():
-				_failure("房间没有可用模式")
-			else:
-				_select(0)
-		"rejected":
-			if request.type in ["rooms", "join"]:
-				_failure(reply.reason)
-			else:
-				_message(reply.reason, Ink.RED)
-		"preview", "shot":
-			var is_preview: bool = reply.type == "preview"
-			formula.display(mode.get("plot", {}).get("notation", ""), editor.text, reply.get("powers", []))
-			plane.show_path(reply.events, is_preview)
-			if is_preview:
-				if reply.stop != "ParameterLimit":
-					_message(_reason(reply.stop), Ink.RED)
-			else:
-				active_shot = reply
-				if not plane.playing:
-					_landed()
+	if not reason.is_empty():
+		_message(reason, Ink.RED)
+	else:
+		formula.display(mode.plot.get("notation", ""), text, curve.get("powers", []))
+		plane.show_path(curve.events, preview)
+		if preview:
+			_message(curve.stop)
+		else:
+			active_shot = curve
+			if not plane.playing:
+				_landed()
 	_controls()
 
 
@@ -479,17 +470,10 @@ func _replay() -> void:
 		plane.replay()
 
 
-func _reason(code: String) -> String:
-	return {
-		"ParameterLimit": "到达参数上限", "NonFinite": "函数值无定义或超出数值范围",
-		"StepMismatch": "采样未达到所需精度，轨迹已截断",
-	}.get(code, code)
-
-
 func _landed() -> void:
 	if active_shot.is_empty():
 		return
-	var summary := _reason(active_shot.stop)
+	var summary: String = active_shot.stop
 	var events: Array = active_shot.events
 	if not events.is_empty() and events[-1].type == "point":
 		var e: Dictionary = events[-1]
@@ -508,34 +492,26 @@ func _modes() -> void:
 
 func _symbols() -> void:
 	picker.begin("表达式")
-	var examples: Array = mode.get("plot", {}).get("examples", [])
+	var examples: Array = mode.plot.get("examples", [])
 	if not examples.is_empty():
 		picker.note("示例　替换当前输入", true)
 		for example in examples:
 			picker.choice(example, _set_expression.bind(example))
 	picker.note("房间词表　插入到光标处", true)
 	for entry in mode.symbols:
-		picker.choice(entry.usage + "      " + entry.description, _insert.bind(entry))
+		picker.choice(entry.usage + "      " + entry.description, _insert.bind(entry.text))
 	picker.present()
 
 
-func _insert(entry: Dictionary) -> void:
+func _insert(token: String) -> void:
 	editor.grab_focus()
 	editor.edit()
-	var call_like: bool = entry.usage.begins_with(entry.text+"(") and entry.usage.ends_with(")")
-	var token: String = entry.text
-	if call_like:
-		token += "("
-	var selection := editor.get_selected_text()
 	if editor.has_selection():
 		var start := editor.get_selection_from_column()
 		editor.delete_text(start, editor.get_selection_to_column())
 		editor.deselect()
 		editor.caret_column = start
-	var paired := token.ends_with("(")
-	editor.insert_text_at_caret(token + (selection + ")" if paired else ""))
-	if paired and selection.is_empty():
-		editor.caret_column -= 1
+	editor.insert_text_at_caret(token)
 	# 单纯的 insert_text_at_caret 不保证发出 text_changed。
 	_edited(editor.text)
 
@@ -552,8 +528,8 @@ func _system_edit() -> void:
 func _help() -> void:
 	picker.begin("操作说明")
 	picker.note("表达式", true)
-	picker.note("点书本查看示例和房间词表。编辑时显示预览，按回车或点发射查看实际结果。重播不会重复提交。")
-	picker.note("选中文字后点函数名，可用函数包裹选区。点按缩短的结果或错误提示可查看全文。")
+	picker.note("点书本查看示例和房间词表。按回车或点发射查看实际结果。重播不会重复提交。")
+	picker.note("点按词表中的记法可插入原文或替换选区。点按缩短的结果或错误提示可查看全文。")
 	if keyboard.visible:
 		picker.note("点键盘按钮打开系统编辑器，点入文字即可使用输入法。长按可选择文字和粘贴。")
 	picker.note("视图", true)

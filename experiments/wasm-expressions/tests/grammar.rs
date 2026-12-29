@@ -1,4 +1,4 @@
-use gwu_framework::{Position, Ruleset, SubmitError};
+use gwu_expressions::{EvalError, Position, Ruleset};
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 use std::path::Path;
@@ -10,20 +10,20 @@ type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 fn restrictions_can_distinguish_notations_with_the_same_spelling() -> Result {
     let lab = load();
     let mut rules = Ruleset::only(&["lab"]);
-    let mut room = lab.open(&rules, POINT)?;
+    let mut pipelines = lab.bind(&rules, POINT)?;
     for (position, accepted, rejected) in [
         (Position::Prefix, "abs(-x)", "abs -x"),
         (Position::Call, "abs -x", "abs(-x)"),
     ] {
         rules.modes[0].disabled_forms = vec![("abs".into(), position)];
-        room.start_round(&rules)?;
-        assert_eq!(room.evaluate("lab", accepted)?.value, 2.);
-        assert_eq!(room.evaluate("lab", "|-x|")?.value, 2.);
+        pipelines.configure(&rules)?;
+        assert_eq!(pipelines.evaluate("lab", accepted)?.value, 2.);
+        assert_eq!(pipelines.evaluate("lab", "|-x|")?.value, 2.);
         assert!(matches!(
-            room.evaluate("lab", rejected),
-            Err(SubmitError::Parse(_))
+            pipelines.evaluate("lab", rejected),
+            Err(EvalError::Parse(_))
         ));
-        let forms: Vec<_> = room
+        let forms: Vec<_> = pipelines
             .modes()
             .next()
             .unwrap()
@@ -35,12 +35,12 @@ fn restrictions_can_distinguish_notations_with_the_same_spelling() -> Result {
         assert_ne!(forms[0].fixity.as_ref().unwrap().position(), position);
     }
     rules.modes[0].disabled_forms = vec![("-".into(), Position::Infix)];
-    room.start_round(&rules)?;
-    assert!(room.evaluate("lab", "x-y").is_err());
-    assert_eq!(room.evaluate("lab", "-x")?.value, -2.);
+    pipelines.configure(&rules)?;
+    assert!(pipelines.evaluate("lab", "x-y").is_err());
+    assert_eq!(pipelines.evaluate("lab", "-x")?.value, -2.);
     rules.modes[0].disabled_forms = vec![("-".into(), Position::Postfix)];
-    assert!(room.start_round(&rules).is_err());
-    assert!(room.evaluate("lab", "x-y").is_err());
+    assert!(pipelines.configure(&rules).is_err());
+    assert!(pipelines.evaluate("lab", "x-y").is_err());
     Ok(())
 }
 
@@ -56,18 +56,18 @@ fn load() -> Lab {
 #[test]
 fn one_parser_handles_different_groups_and_a_new_three_argument_function() -> Result {
     let lab = load();
-    let room = lab.open(&lab.all_modes(), POINT)?;
-    let right = room.evaluate("normal", "2^3^2")?;
+    let pipelines = lab.bind(&lab.all_modes(), POINT)?;
+    let right = pipelines.evaluate("normal", "2^3^2")?;
     assert_eq!(right.postfix, "#2 #3 #2 @real.pow/2 @real.pow/2");
     assert_eq!(right.value, 512.);
-    let left = room.evaluate("left", "2^3^2")?;
+    let left = pipelines.evaluate("left", "2^3^2")?;
     assert_eq!(left.postfix, "#2 #3 @real.pow/2 #2 @real.pow/2");
     assert_eq!(left.value, 64.);
     assert!(matches!(
-        room.evaluate("normal", "blend(2,6,.25)"),
-        Err(SubmitError::Parse(_))
+        pipelines.evaluate("normal", "blend(2,6,.25)"),
+        Err(EvalError::Parse(_))
     ));
-    let signed = room.evaluate("lab", "-x-y")?;
+    let signed = pipelines.evaluate("lab", "-x-y")?;
     assert_eq!(signed.postfix, "@real.x/0 @real.neg/1 @lab.y/0 @real.sub/2");
     assert_eq!(signed.value, -5.);
     for (input, expected) in [
@@ -95,20 +95,20 @@ fn one_parser_handles_different_groups_and_a_new_three_argument_function() -> Re
         ("2(x+1)(x-1)", 6.),
         ("2sin(pi/2)cos(0)", 2.),
     ] {
-        assert_eq!(room.evaluate("lab", input)?.value, expected, "{input}");
+        assert_eq!(pipelines.evaluate("lab", input)?.value, expected, "{input}");
     }
     Ok(())
 }
 
 #[test]
-fn effective_grammar_controls_hints_parsing_and_evaluation_in_each_room() -> Result {
+fn effective_grammar_controls_hints_parsing_and_evaluation_for_each_binding() -> Result {
     let lab = load();
     let unrestricted = Ruleset::only(&["lab"]);
-    let mut a = lab.open(&unrestricted, POINT)?;
-    let b = lab.open(&unrestricted, POINT)?;
+    let mut a = lab.bind(&unrestricted, POINT)?;
+    let b = lab.bind(&unrestricted, POINT)?;
     let mut limited = unrestricted.clone();
     limited.modes[0].disabled_symbols = ["lerp", "^", "*"].map(String::from).into();
-    a.start_round(&limited)?;
+    a.configure(&limited)?;
     let symbols = a.modes().next().unwrap().symbols;
     for (name, allowed) in [
         ("lerp", false),
@@ -121,17 +121,17 @@ fn effective_grammar_controls_hints_parsing_and_evaluation_in_each_room() -> Res
     }
     for source in ["lerp(2,6,.25)", "2^3", "2*x", "2x"] {
         assert!(
-            matches!(a.submit("lab", source), Err(SubmitError::Parse(_))),
+            matches!(a.evaluate("lab", source), Err(EvalError::Parse(_))),
             "{source}"
         );
         assert!(b.evaluate("lab", source).is_ok());
     }
-    assert_eq!(a.submit("lab", "blend(2,6,.25)")?.id, 1);
+    assert_eq!(a.evaluate("lab", "blend(2,6,.25)")?.value, 3.);
     assert_eq!(a.evaluate("lab", "2**3")?.value, 8.);
     limited.modes[0].disabled_functions = ["lab.blend", "real.pow", "real.sub", "lab.abs"]
         .map(String::from)
         .into();
-    a.start_round(&limited)?;
+    a.configure(&limited)?;
     for source in [
         "blend(2,6,.25)",
         "lerp(2,6,.25)",
@@ -144,7 +144,7 @@ fn effective_grammar_controls_hints_parsing_and_evaluation_in_each_room() -> Res
         "|x|",
     ] {
         assert!(
-            matches!(a.evaluate("lab", source), Err(SubmitError::Parse(_))),
+            matches!(a.evaluate("lab", source), Err(EvalError::Parse(_))),
             "{source}"
         );
     }
@@ -160,18 +160,18 @@ fn effective_grammar_controls_hints_parsing_and_evaluation_in_each_room() -> Res
         1
     );
     limited.modes[0].disabled_symbols.push("bad".into());
-    assert!(a.start_round(&limited).is_err());
-    assert!(a.submit("lab", "pow(2,3)").is_err());
+    assert!(a.configure(&limited).is_err());
+    assert!(a.evaluate("lab", "pow(2,3)").is_err());
     assert_eq!(b.evaluate("lab", "pow(2,3)")?.value, 8.);
-    a.start_round(&unrestricted)?;
-    assert_eq!(a.submit("lab", "pow(2,3)")?.id, 2);
+    a.configure(&unrestricted)?;
+    assert_eq!(a.evaluate("lab", "pow(2,3)")?.value, 8.);
     Ok(())
 }
 
 #[test]
-fn errors_keep_character_offsets_and_never_consume_an_id() -> Result {
+fn errors_preserve_the_stage_and_character_offsets() -> Result {
     let lab = load();
-    let mut room = lab.open(&Ruleset::only(&["lab"]), POINT)?;
+    let pipelines = lab.bind(&Ruleset::only(&["lab"]), POINT)?;
     for (text, position) in [
         ("", 1),
         ("x^", 3),
@@ -188,9 +188,9 @@ fn errors_keep_character_offsets_and_never_consume_an_id() -> Result {
         ("2(x+1)　@", 8),
         ("x+\n\t@", 5),
     ] {
-        let error = room.submit("lab", text).unwrap_err();
+        let error = pipelines.evaluate("lab", text).unwrap_err();
         assert!(
-            matches!(error,SubmitError::Parse(ref message) if message.starts_with(&format!("第 {position} 个字符处"))),
+            matches!(error,EvalError::Parse(ref message) if message.starts_with(&format!("第 {position} 个字符处"))),
             "{text:?} {error}"
         );
     }
@@ -204,17 +204,26 @@ fn errors_keep_character_offsets_and_never_consume_an_id() -> Result {
         "(exp(999)-exp(999))^-1",
     ] {
         assert!(
-            matches!(room.submit("lab", text), Err(SubmitError::Evaluation(_))),
+            matches!(
+                pipelines.evaluate("lab", text),
+                Err(EvalError::Evaluation(_))
+            ),
             "{text}"
         );
     }
     let too_long = format!("{}⌊x⌋", " ".repeat(255));
     assert!(
-        matches!(room.submit("lab",&too_long),Err(SubmitError::Parse(message)) if message.starts_with("第 256 个字符"))
+        matches!(pipelines.evaluate("lab",&too_long),Err(EvalError::Parse(message)) if message.starts_with("第 256 个字符"))
     );
-    assert_eq!(room.submit("lab", &format!("{}x", "-".repeat(255)))?.id, 1);
     assert_eq!(
-        room.evaluate("lab", &format!("{}x{}", "(".repeat(127), ")".repeat(127)))?
+        pipelines
+            .evaluate("lab", &format!("{}x", "-".repeat(255)))?
+            .value,
+        -2.
+    );
+    assert_eq!(
+        pipelines
+            .evaluate("lab", &format!("{}x{}", "(".repeat(127), ")".repeat(127)))?
             .value,
         2.
     );
@@ -225,17 +234,17 @@ fn errors_keep_character_offsets_and_never_consume_an_id() -> Result {
 fn steep_curves_keep_finite_reciprocals_without_special_cases_in_the_parser() -> Result {
     let lab = load();
     for (x, expected) in [(-19., 0.), (1.5, 0.5), (1.51, 0.729087922), (25., 1.)] {
-        let room = lab.open(&Ruleset::only(&["normal"]), Point { x, y: 0. })?;
+        let pipelines = lab.bind(&Ruleset::only(&["normal"]), Point { x, y: 0. })?;
         for text in [
             "(1+(2.718281828)^(-99(x-1.5)))^(-1)",
             "(1+e^(-99(x-1.5)))^-1",
             "1/(1+exp(-99(x-1.5)))",
         ] {
-            let actual = room.evaluate("normal", text)?.value;
+            let actual = pipelines.evaluate("normal", text)?.value;
             assert!((actual - expected).abs() < 1e-8, "{text}, x={x}, {actual}");
         }
     }
-    let room = lab.open(&lab.all_modes(), POINT)?;
+    let pipelines = lab.bind(&lab.all_modes(), POINT)?;
     for (text, expected) in [
         ("(10^400)^(-0.001)", 10f64.powf(-0.4)),
         ("(exp(-1000))^(-0.001)", std::f64::consts::E),
@@ -249,7 +258,7 @@ fn steep_curves_keep_finite_reciprocals_without_special_cases_in_the_parser() ->
         ("exp(-exp(2000))", 0.),
     ] {
         assert!(
-            (room.evaluate("normal", text)?.value - expected).abs() < 1e-12,
+            (pipelines.evaluate("normal", text)?.value - expected).abs() < 1e-12,
             "{text}"
         );
     }

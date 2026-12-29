@@ -1,5 +1,5 @@
-use gwu_framework::{Ruleset, SubmitError};
-use gwu_roomserver::parse_real;
+use gwu_expressions::{EvalError, Ruleset};
+use gwu_local::parse_real;
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 use std::path::Path;
@@ -11,7 +11,7 @@ fn root() -> &'static Path {
 }
 
 #[test]
-fn opening_a_room_checks_the_entire_point_list() -> Result {
+fn binding_checks_the_entire_point_list() -> Result {
     let lab = Lab::load_samples(root(), None, &mut Cache::new())?;
     let rules = Ruleset::only(&["normal"]);
     let p = Point { x: 1., y: 2. };
@@ -28,10 +28,10 @@ fn opening_a_room_checks_the_entire_point_list() -> Result {
             p,
         ],
     ] {
-        assert!(lab.open(&rules, points).is_err());
+        assert!(lab.bind(&rules, points).is_err());
     }
-    let room = lab.open(&rules, vec![p])?;
-    assert_eq!(room.evaluate("normal", "x")?.value, [Some(1.)]);
+    let pipelines = lab.bind(&rules, vec![p])?;
+    assert_eq!(pipelines.evaluate("normal", "x")?.value, [Some(1.)]);
     Ok(())
 }
 
@@ -48,17 +48,17 @@ fn batch_preserves_scalar_postfix_values_and_point_order() -> Result {
         Point { x: 8., y: 7. },
         Point { x: 1.5, y: 3. },
     ];
-    let room = batch.open(&rules, points.to_vec())?;
+    let pipelines = batch.bind(&rules, points.to_vec())?;
     for (mode, source) in [
         ("normal", "x^2/1"),
         ("normal", "1-.5(x-1)"),
         ("normal", "(1+(2.718281828)^(-99(x-1.5)))^(-1)"),
         ("lab", "blend(x,y,.25)"),
     ] {
-        let answer = room.evaluate(mode, source)?;
+        let answer = pipelines.evaluate(mode, source)?;
         assert_eq!(answer.value.len(), points.len());
         for (point, value) in points.into_iter().zip(answer.value) {
-            let single = scalar.open(&rules, point)?.evaluate(mode, source)?;
+            let single = scalar.bind(&rules, point)?.evaluate(mode, source)?;
             assert_eq!(answer.sites, single.sites);
             assert_eq!(answer.postfix, single.postfix, "{source}");
             assert_eq!(value, Some(single.value), "{source} {point:?}");
@@ -68,33 +68,32 @@ fn batch_preserves_scalar_postfix_values_and_point_order() -> Result {
 }
 
 #[test]
-fn a_pole_only_invalidates_one_sample_and_round_rules_are_local() -> Result {
+fn a_pole_only_invalidates_one_sample_and_rules_are_local() -> Result {
     let lab = Lab::load_samples(root(), None, &mut Cache::new())?;
     let rules = Ruleset::only(&["lab"]);
     let points = [-1., 0., 2.].map(|x| Point { x, y: 4. });
-    let mut a = lab.open(&rules, points.to_vec())?;
-    let b = lab.open(&rules, points.to_vec())?;
+    let mut a = lab.bind(&rules, points.to_vec())?;
+    let b = lab.bind(&rules, points.to_vec())?;
     assert_eq!(
         a.evaluate("lab", "1/x")?.value,
         [Some(-1.), None, Some(0.5)]
     );
-    let first = a.submit("lab", "1+y/x")?;
-    assert_eq!(first.id, 1);
-    assert_eq!(first.result.value, [Some(-3.), None, Some(3.)]);
+    assert_eq!(
+        a.evaluate("lab", "1+y/x")?.value,
+        [Some(-3.), None, Some(3.)]
+    );
     let mut limited = rules.clone();
     limited.modes[0].disabled_functions.push("lab.blend".into());
-    a.start_round(&limited)?;
+    a.configure(&limited)?;
     let source = "blend(x,y,.5)";
     assert!(matches!(
-        a.submit("lab", source),
-        Err(SubmitError::Parse(_))
+        a.evaluate("lab", source),
+        Err(EvalError::Parse(_))
     ));
     let other = b.evaluate("lab", source)?;
     assert_eq!(other.value, [Some(1.5), Some(2.), Some(3.)]);
-    a.start_round(&rules)?;
-    let second = a.submit("lab", source)?;
-    assert_eq!(second.id, 2);
-    assert_eq!(second.result.value, other.value);
+    a.configure(&rules)?;
+    assert_eq!(a.evaluate("lab", source)?, other);
     Ok(())
 }
 
@@ -107,9 +106,9 @@ fn long_programs_preserve_point_order_and_poles_across_batch_boundaries() -> Res
             y: 0.,
         })
         .collect();
-    let room = lab.open(&Ruleset::only(&["normal"]), points.clone())?;
-    let product = room.evaluate("normal", &"x".repeat(256))?;
-    let reciprocal = room.evaluate("normal", &format!("1/x{}", "^1".repeat(126)))?;
+    let pipelines = lab.bind(&Ruleset::only(&["normal"]), points.clone())?;
+    let product = pipelines.evaluate("normal", &"x".repeat(256))?;
+    let reciprocal = pipelines.evaluate("normal", &format!("1/x{}", "^1".repeat(126)))?;
     for (i, point) in points.iter().enumerate() {
         assert!((product.value[i].unwrap() - point.x.powi(256)).abs() < 1e-85);
         let expected = if point.x == 0. {
@@ -131,14 +130,14 @@ fn all_513_values_match_native_real_functions_including_gaps() -> Result {
         })
         .collect();
     let lab = Lab::load_samples(root(), None, &mut Cache::new())?;
-    let room = lab.open(&Ruleset::only(&["normal"]), points.clone())?;
+    let pipelines = lab.bind(&Ruleset::only(&["normal"]), points.clone())?;
     for (source, gaps) in [
         ("0.2*x - 6.2*sin(0.115*(x + 19))", 0),
         ("(1+(2.718281828)^(-99(x-1.5)))^(-1)", 0),
         ("1/x", 1),
     ] {
         let native = parse_real(source)?;
-        let values = room.evaluate("normal", source)?.value;
+        let values = pipelines.evaluate("normal", source)?.value;
         assert_eq!(values.len(), 513, "{source}");
         assert_eq!(
             values.iter().filter(|v| v.is_none()).count(),

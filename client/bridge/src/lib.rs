@@ -1,8 +1,8 @@
 //! 只有此适配层同时依赖 Godot 与本地房间库。
 //! Godot 对象留在主线程，注册表和借用它的会话只存在于工作线程。
 use godot::prelude::*;
+use gwu_local::{local_modules, local_session};
 use gwu_protocol::Reply;
-use gwu_roomserver::{LocalSession, local_modules};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 
@@ -26,8 +26,8 @@ fn serve(
     requests: Receiver<String>,
     replies: &Sender<String>,
 ) -> Result<(), String> {
-    let registry = local_modules(functions)?;
-    let mut session = LocalSession::new(&registry)?;
+    let registry = local_modules((!functions.is_empty()).then_some(functions))?;
+    let mut session = local_session(&registry)?;
     for message in requests {
         let reply = session.exchange(message.as_bytes());
         if replies
@@ -47,8 +47,7 @@ impl Connection {
         let worker = thread::Builder::new()
             .name("gwu-local".into())
             .spawn(move || {
-                let functions = if pack.is_empty() { "[]" } else { &pack };
-                if let Err(reason) = serve(functions, input, &output) {
+                if let Err(reason) = serve(&pack, input, &output) {
                     let _ = output.send(reject(reason));
                 }
             })

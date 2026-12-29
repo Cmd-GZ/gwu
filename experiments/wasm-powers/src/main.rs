@@ -1,4 +1,4 @@
-//! 独立加载两个 Wasm 文件。Framework 只看见这对模块约定的 Prefix 类型。
+//! 独立加载两个 Wasm 文件。表达式管线通过这对模块约定的 Prefix 类型连接解析和求值。
 #[cfg(test)]
 mod tests;
 
@@ -11,7 +11,7 @@ use std::{
     time::Instant,
 };
 
-use gwu_framework::{Core, Defaults, Grammar, Mode, Registry, Ruleset, Symbol};
+use gwu_expressions::{Defaults, Grammar, Mode, Plan, Registry, Ruleset, Symbol};
 use gwu_wasm_host::{Cache, MAX_MODULE};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -59,10 +59,10 @@ fn register(cache: &mut Cache, parser: &[u8], evaluator: &[u8]) -> Result<Module
     Ok(modules)
 }
 
-fn core() -> Core {
+fn plan() -> Plan {
     let mut left = Mode::new("left", "左结合", "u32");
     left.parser = Some("left".into());
-    Core {
+    Plan {
         id: "powers".into(),
         modes: vec![left, Mode::new("right", "右结合", "u32")],
     }
@@ -106,21 +106,19 @@ fn run() -> Result<()> {
         let before = cache.len();
         let start = Instant::now();
         let modules = register(&mut cache, &parser, &evaluator)?;
-        let mut room =
-            modules.open(&core(), &defaults(), &Ruleset::only(&["left", "right"]), ())?;
+        let pipelines =
+            modules.bind(&plan(), &defaults(), &Ruleset::only(&["left", "right"]), ())?;
         println!(
             "{label} {:?}，新增编译 {} 个模块",
             start.elapsed(),
             cache.len() - before
         );
         for mode in ["left", "right"] {
-            let submit = Instant::now();
-            let receipt = room.submit(mode, &input)?;
-            let Answer { prefix, value } = receipt.result;
+            let start = Instant::now();
+            let Answer { prefix, value } = pipelines.evaluate(mode, &input)?;
             println!(
-                "  #{} {mode}  {input} → {prefix} = {value}  ({:?})",
-                receipt.id,
-                submit.elapsed()
+                "  {mode}  {input} → {prefix} = {value}  ({:?})",
+                start.elapsed()
             );
         }
     }

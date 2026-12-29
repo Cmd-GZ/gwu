@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gwu_complex_fields::{Unary, parse};
-use gwu_framework::{Function, Symbol};
+use gwu_expressions::{Function, Symbol};
 use serde::Deserialize;
 
 // 只接受具名字段的对象，避免普通结构体也接受按字段顺序排列的数组。
@@ -67,7 +67,7 @@ mod tests {
     use super::*;
     use gwu_complex_fields::Complex64;
 
-    const EXAMPLE: &str = include_str!("../../../examples/double.json");
+    const EXAMPLE: &str = include_str!("../../inputs/double.json");
 
     #[test]
     fn aliases_share_the_declared_body_and_description() {

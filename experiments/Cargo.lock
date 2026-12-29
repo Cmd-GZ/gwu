@@ -87,6 +87,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gwu-client"
+version = "0.1.0"
+dependencies = [
+ "gwu-plot-protocol",
+ "gwu-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "gwu-complex-fields"
 version = "0.1.0"
 dependencies = [
@@ -94,8 +103,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "gwu-expressions"
+version = "0.1.0"
+
+[[package]]
 name = "gwu-framework"
 version = "0.1.0"
+
+[[package]]
+name = "gwu-local"
+version = "0.1.0"
+dependencies = [
+ "gwu-client",
+ "gwu-complex-fields",
+ "gwu-expressions",
+ "gwu-framework",
+ "gwu-plot-protocol",
+ "gwu-protocol",
+ "gwu-roomserver",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "gwu-plot-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "gwu-protocol"
@@ -109,10 +145,8 @@ dependencies = [
 name = "gwu-roomserver"
 version = "0.1.0"
 dependencies = [
- "gwu-complex-fields",
  "gwu-framework",
  "gwu-protocol",
- "serde",
  "serde_json",
 ]
 
@@ -121,9 +155,10 @@ name = "gwu-wasm-expressions"
 version = "0.1.0"
 dependencies = [
  "gwu-complex-fields",
- "gwu-framework",
+ "gwu-expressions",
+ "gwu-local",
+ "gwu-plot-protocol",
  "gwu-protocol",
- "gwu-roomserver",
  "gwu-wasm-host",
  "serde",
  "serde_json",
@@ -135,6 +170,7 @@ dependencies = [
 name = "gwu-wasm-host"
 version = "0.1.0"
 dependencies = [
+ "gwu-framework",
  "wasmi",
  "wat",
 ]
@@ -143,6 +179,7 @@ dependencies = [
 name = "gwu-wasm-powers"
 version = "0.1.0"
 dependencies = [
+ "gwu-expressions",
  "gwu-framework",
  "gwu-wasm-host",
 ]

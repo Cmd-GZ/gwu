@@ -10,7 +10,7 @@ GWU 支持开发者用不同语言实现可执行的 `Module`，以 WebAssembly�
 
 ## 为什么先确定这条边界
 
-原型的 [Registry](../../crates/framework/src/registry.rs) 用 Rust 的 `TypeId` 判断两个模块能否相接。复数解析器会直接返回闭包，实数表达式中也会保存 Rust 函数指针。这些值在同一个程序内很好用，独立编译的 Haskell 模块却无法直接构造它们。
+原生表达式实验的 [Registry](../../experiments/expressions/src/registry.rs) 用 Rust 的 `TypeId` 判断两个模块能否相接。复数解析器会直接返回闭包，实数表达式中也会保存 Rust 函数指针。这些值在同一个程序内很好用，独立编译的 Haskell 模块却无法直接构造它们。
 
 因此要分别回答三个问题。
 

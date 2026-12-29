@@ -2,7 +2,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use gwu_framework::Ruleset;
+use gwu_expressions::Ruleset;
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 
@@ -26,11 +26,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             y: 0.,
         })
         .collect();
-    let mut rooms = points
+    let bindings = points
         .iter()
-        .map(|&p| scalar.open(&rules, p))
+        .map(|&p| scalar.bind(&rules, p))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut curve = batch.open(&rules, points.clone())?;
+    let curve = batch.bind(&rules, points.clone())?;
     let mut single_times = [Duration::ZERO; ROUNDS];
     let mut direct_times = [Duration::ZERO; ROUNDS];
     let mut batch_times = [Duration::ZERO; ROUNDS];
@@ -38,8 +38,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for round in 0..ROUNDS {
         let mut answers = Vec::with_capacity(points.len());
         let start = Instant::now();
-        for room in &mut rooms {
-            answers.push(room.submit("normal", FORMULA)?.result);
+        for pipelines in &bindings {
+            answers.push(pipelines.evaluate("normal", FORMULA)?);
         }
         single_times[round] = start.elapsed();
 
@@ -53,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         direct_times[round] = start.elapsed();
 
         let start = Instant::now();
-        let samples = curve.submit("normal", FORMULA)?.result;
+        let samples = curve.evaluate("normal", FORMULA)?;
         batch_times[round] = start.elapsed();
 
         assert_eq!(samples.value.len(), points.len());
@@ -78,18 +78,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     batch_times.sort_unstable();
     let n = points.len();
     println!("normal，{FORMULA}，x 从 -8 到 8，等距 {n} 点，逐点校验通过。");
-    println!("整条曲线取 {ROUNDS} 轮耗时中位数，不含装配、开房、模块绑定和结果校验。");
+    println!("整条曲线取 {ROUNDS} 轮耗时中位数，不含装配、绑定和结果校验。");
     println!(
-        "标量，{n} 个房间各提交一次，逐点解析和求值，{:.3?}",
+        "标量，{n} 个点逐点解析和求值，{:.3?}",
         single_times[ROUNDS / 2]
     );
     println!(
         "手写固定后缀，逐点格式化坐标、调用 C 单点入口并读取数值，{:.3?}",
         direct_times[ROUNDS / 2]
     );
-    println!(
-        "批量，一个房间提交一次，解析一次并批量求值，{:.3?}",
-        batch_times[ROUNDS / 2]
-    );
+    println!("批量，解析一次并批量求值，{:.3?}", batch_times[ROUNDS / 2]);
     Ok(())
 }

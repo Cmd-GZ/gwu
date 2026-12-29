@@ -1,6 +1,7 @@
 //! 真正读取两种语言构建的 Wasm。未构建客体时直接报错，不跳过测试。
 use super::*;
-use gwu_framework::SubmitError;
+use gwu_expressions::{EvalError, Pipelines};
+use gwu_framework::{self as framework, Change, Core, Interface, Module, Route};
 
 fn guests() -> Result<(Vec<u8>, Vec<u8>)> {
     let dir = default_dir();
@@ -10,33 +11,77 @@ fn guests() -> Result<(Vec<u8>, Vec<u8>)> {
     ))
 }
 
+// 房间只保存上次成功求值的数字。表达式模式与 Wasm 调用都在测试适配器内。
+struct WasmPower<'a>(Pipelines<'a, (), Answer, ()>);
+
+impl Module<u32, String> for WasmPower<'_> {
+    fn apply(&self, _: &u32, text: String) -> std::result::Result<Change<u32, String>, String> {
+        let answer = self.0.evaluate("right", &text).map_err(|e| e.to_string())?;
+        Ok(Change::replace(answer.value, answer.value.to_string()))
+    }
+}
+
+#[test]
+fn wasm_previews_and_failures_preserve_each_rooms_state_and_ids() -> Result<()> {
+    let (parser, evaluator) = guests()?;
+    let modules = register(&mut Cache::new(), &parser, &evaluator)?;
+    let interface = Interface::new("pow-text/v1", "u32-decimal/v1").with_preview();
+    let mut registry = framework::Registry::default();
+    registry.register("wasm-power", interface.clone(), || {
+        modules
+            .bind(&plan(), &defaults(), &Ruleset::only(&["right"]), ())
+            .map(WasmPower)
+    })?;
+    let core = Core::new(
+        "powers",
+        vec![Route::new("compute", "wasm-power", interface)],
+    );
+    let rules = framework::Ruleset::only(&["compute"]);
+    let mut a = registry.open(&core, &rules, 0)?;
+    let mut b = registry.open(&core, &rules, 0)?;
+
+    assert_eq!(a.preview("compute", "2^3^2".into())?, "512");
+    assert_eq!(*a.state(), 0);
+    assert_eq!(a.submit("compute", "2^3".into())?.id, 1);
+    for (text, reason) in [("2^", "column 3"), ("2^32", "power exceeds u32")] {
+        let error = a.submit("compute", text.into()).unwrap_err();
+        assert!(error.contains(reason), "{text}: {error}");
+        assert_eq!(*a.state(), 8);
+    }
+    assert_eq!(*b.state(), 0);
+    assert_eq!(b.submit("compute", "3^2".into())?.id, 1);
+    let next = a.submit("compute", "2^3^2".into())?;
+    assert_eq!(next.id, 2);
+    assert_eq!(next.result, "512");
+    assert_eq!((*a.state(), *b.state()), (512, 9));
+    Ok(())
+}
+
 #[test]
 fn both_orders_survive_the_module_boundary() -> Result<()> {
     let (parser, evaluator) = guests()?;
     let mut cache = Cache::new();
     let modules = register(&mut cache, &parser, &evaluator)?;
     let rules = Ruleset::only(&["left", "right"]);
-    let mut a = modules.open(&core(), &defaults(), &rules, ())?;
+    let mut a = modules.bind(&plan(), &defaults(), &rules, ())?;
     let warm = register(&mut cache, &parser, &evaluator)?;
-    let mut b = warm.open(&core(), &defaults(), &rules, ())?;
+    let b = warm.bind(&plan(), &defaults(), &rules, ())?;
     assert_eq!(cache.len(), 2);
 
-    let first = a.submit("left", "2^3^2")?;
-    let other = b.submit("right", "2^3^2")?;
-    assert_eq!((first.id, other.id), (1, 1));
-    assert_eq!(first.result.prefix, "pow pow 2 3 2");
-    assert_eq!(first.result.value, 64);
-    assert_eq!(other.result.prefix, "pow 2 pow 3 2");
-    assert_eq!(other.result.value, 512);
+    let first = a.evaluate("left", "2^3^2")?;
+    let other = b.evaluate("right", "2^3^2")?;
+    assert_eq!(first.prefix, "pow pow 2 3 2");
+    assert_eq!(first.value, 64);
+    assert_eq!(other.prefix, "pow 2 pow 3 2");
+    assert_eq!(other.value, 512);
 
-    a.start_round(&Ruleset::only(&["right"]))?;
+    a.configure(&Ruleset::only(&["right"]))?;
     assert!(matches!(
-        a.submit("left", "2"),
-        Err(SubmitError::Unavailable(_))
+        a.evaluate("left", "2"),
+        Err(EvalError::Unavailable(_))
     ));
-    assert_eq!(b.submit("left", "2^2^3")?.result.value, 64);
-    let next = a.submit("right", "2^2^3")?;
-    assert_eq!((next.id, next.result.value), (2, 256));
+    assert_eq!(b.evaluate("left", "2^2^3")?.value, 64);
+    assert_eq!(a.evaluate("right", "2^2^3")?.value, 256);
     for (expression, expected) in [
         (" (2 ^ 3) ^ 2 ", 64),
         ("2 ^ (3 ^ 2)", 512),
@@ -58,10 +103,10 @@ fn both_orders_survive_the_module_boundary() -> Result<()> {
 }
 
 #[test]
-fn parse_and_evaluation_failures_keep_their_stage_and_do_not_consume_an_id() -> Result<()> {
+fn parse_and_evaluation_failures_keep_their_stage() -> Result<()> {
     let (parser, evaluator) = guests()?;
     let modules = register(&mut Cache::new(), &parser, &evaluator)?;
-    let mut room = modules.open(&core(), &defaults(), &Ruleset::only(&["right"]), ())?;
+    let pipelines = modules.bind(&plan(), &defaults(), &Ruleset::only(&["right"]), ())?;
     for (text, column) in [
         ("", 1),
         ("2^", 3),
@@ -72,20 +117,20 @@ fn parse_and_evaluation_failures_keep_their_stage_and_do_not_consume_an_id() -> 
         ("4294967296", 1),
         ("2^32)", 5),
     ] {
-        let err = room.submit("right", text).unwrap_err();
+        let err = pipelines.evaluate("right", text).unwrap_err();
         assert!(
-            matches!(&err, SubmitError::Parse(msg) if msg.contains(&format!("column {column})"))),
+            matches!(&err, EvalError::Parse(msg) if msg.contains(&format!("column {column})"))),
             "{text:?} {err}"
         );
     }
     assert!(matches!(
-        room.submit("right", &"1".repeat(257)),
-        Err(SubmitError::Parse(_))
+        pipelines.evaluate("right", &"1".repeat(257)),
+        Err(EvalError::Parse(_))
     ));
     assert!(
-        matches!(room.submit("right", "2^32"), Err(SubmitError::Evaluation(msg)) if msg == "power exceeds u32")
+        matches!(pipelines.evaluate("right", "2^32"), Err(EvalError::Evaluation(msg)) if msg == "power exceeds u32")
     );
-    assert_eq!(room.submit("right", "2^31")?.id, 1);
+    assert_eq!(pipelines.evaluate("right", "2^31")?.value, 1 << 31);
     Ok(())
 }
 

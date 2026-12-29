@@ -1,8 +1,8 @@
 //! 普通函数模式。解析器与求值器共享实数表达式，轨迹仍按位移场采样。
 
 use gwu_complex_fields::{Complex64, Trajectory, displacement};
-use gwu_framework::{Grammar, Symbol};
-use gwu_protocol::PowerSpan;
+use gwu_expressions::{Grammar, Symbol};
+use gwu_plot_protocol::PowerSpan;
 use std::f64::consts::{E, PI};
 
 mod value;

@@ -4,8 +4,8 @@ mod arena;
 
 use arena::{Arena, Effect, End, ORIGIN, trace, trace_batched};
 use gwu_complex_fields::{Complex64, Sample, Stop, Trajectory};
-use gwu_framework::Ruleset;
-use gwu_roomserver::parse_real;
+use gwu_expressions::Ruleset;
+use gwu_local::parse_real;
 use gwu_wasm_expressions::{Lab, Point, Sampler};
 use gwu_wasm_host::Cache;
 use std::path::Path;
@@ -67,7 +67,7 @@ fn paired_shots(sources: &[&str]) -> TestResult<Vec<Shot>> {
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let lab = Lab::load_with_sampler(root, None, &mut Cache::new(), wasm_trace)?;
-    let mut wasm = lab.open(&rules, origin)?;
+    let wasm = lab.bind(&rules, origin)?;
     // 两份地图各自记录已炸出的弹坑和已移除的目标。
     let mut native_arena = Arena::default();
     let mut wasm_arena = Arena::default();
@@ -75,9 +75,8 @@ fn paired_shots(sources: &[&str]) -> TestResult<Vec<Shot>> {
     for &source in sources {
         let mut expected = trace(ORIGIN, parse_real(source)?);
         let mut path = wasm
-            .submit("normal", source)
+            .evaluate("normal", source)
             .map_err(|e| format!("Wasm {source:?} 求值失败，{e}"))?
-            .result
             .value;
         check_path(source, &expected, &path);
         let full_len = path.samples.len();

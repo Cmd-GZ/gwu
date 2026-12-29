@@ -1,92 +1,97 @@
-//! 文本与图形端共用的本地消息。管道中每行一个 JSON 值，收发双方不交换可执行代码。
+//! 本地房间每行收发一个 JSON 对象。房间分别声明可提交的动作和主动发布的更新流。
+//! 载荷与元数据由双方按声明解释。使用 decode 或 receive 读取消息。
 
 use std::io::{self, BufRead, Write};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
+/// 加入时可见的单个动作。客户端使用 id 提交，按 input 和 output 选择编解码方式。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Offer {
+    pub id: String,
+    pub input: String,
+    pub output: String,
+    pub preview: bool,
+    pub meta: Value,
+}
+
+/// 由房间主动发布，客户端按 id 辨认来源，按 output 解读载荷。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Stream {
+    pub id: String,
+    pub output: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    #[serde(deserialize_with = "no_fields")]
     Rooms,
-    Join { room: String },
-    Preview { mode: String, expression: String },
-    Submit { mode: String, expression: String },
+    Join {
+        room: String,
+    },
+    Preview {
+        action: String,
+        payload: Value,
+    },
+    Submit {
+        action: String,
+        payload: Value,
+    },
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
-pub struct Mode {
-    pub id: String,
-    pub title: String,
-    pub symbols: Vec<Symbol>,
-    /// 缺省时仍可按原来的文本协议使用。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plot: Option<Plot>,
+// Serde 默认会忽略内部标记的单元变体上的额外字段。Rooms 也必须严格校验。
+fn no_fields<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+    Empty::deserialize(deserializer).map(|_| ())
 }
 
-/// 绘图参数。坐标以世界单位计，颜色、字号和屏幕布局由客户端决定。
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
-pub struct Plot {
-    pub notation: String,
-    /// 初始取景范围 [x_min, x_max, y_min, y_max]，窗口可以在此基础上缩放。
-    pub bounds: [f64; 4],
-    /// 有限地图的实际边界，顺序同上。省略时只有取景范围。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub world: Option<[f64; 4]>,
-    pub examples: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
-pub struct Symbol {
-    pub text: String,
-    pub usage: String,
-    pub description: String,
-}
-
-/// 原文中从 ^ 到指数末尾的半开区间，下标是从 0 起算的 Unicode 字符数。
-/// 相互包含的区间表示嵌套上标，不改变提交的表达式。
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
-pub struct PowerSpan {
-    pub caret: usize,
-    pub end: usize,
-}
-
-/// 顺序属于轨迹的一部分。Break 的前后是两段不相连的路径。
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Event {
-    Point { t: f64, x: f64, y: f64 },
-    Break,
-}
-
-#[derive(Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
     Rooms {
         rooms: Vec<String>,
     },
     Joined {
         room: String,
-        modes: Vec<Mode>,
-    },
-    /// 预览几何路径，不占发射编号。
-    Preview {
-        events: Vec<Event>,
+        actions: Vec<Offer>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        powers: Vec<PowerSpan>,
-        stop: String,
+        streams: Vec<Stream>,
     },
-    Shot {
+    Preview {
+        action: String,
+        payload: Value,
+    },
+    Accepted {
         room: String,
         id: u64,
-        mode: String,
-        events: Vec<Event>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        powers: Vec<PowerSpan>,
-        stop: String,
+        action: String,
+        payload: Value,
+    },
+    /// 宿主推进时钟产生的更新，独立于玩家的提交编号。
+    Update {
+        room: String,
+        tick: u64,
+        stream: String,
+        payload: Value,
     },
     Rejected {
         reason: String,
     },
+}
+
+/// Serde 也能按字段顺序读取数组，协议只允许外层为对象。
+/// 直接从原文解码，保留对重复字段的校验，载荷仍可以是任意 JSON 值。
+pub fn decode<T: DeserializeOwned>(input: &[u8]) -> serde_json::Result<T> {
+    if !input.trim_ascii_start().starts_with(b"{") {
+        return Err(serde::de::Error::custom("消息外层应为 JSON 对象"));
+    }
+    serde_json::from_slice(input)
 }
 
 pub fn send(writer: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
@@ -101,7 +106,7 @@ pub fn receive<T: DeserializeOwned>(reader: &mut impl BufRead) -> io::Result<Opt
     if reader.read_line(&mut line)? == 0 {
         return Ok(None);
     }
-    let message = serde_json::from_str(&line)
+    let message = decode(line.as_bytes())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     Ok(Some(message))
 }
@@ -109,63 +114,150 @@ pub fn receive<T: DeserializeOwned>(reader: &mut impl BufRead) -> io::Result<Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn framing_preserves_text_and_coordinates() {
         let request = Request::Submit {
-            mode: "m".into(),
-            expression: "  x + \n\tπ ".into(),
+            action: "move".into(),
+            payload: json!([-15.514020735326524_f64, 1e-120]),
         };
-        let response = Reply::Shot {
+        let accepted = Reply::Accepted {
             room: "R".into(),
-            id: 42,
-            mode: "m".into(),
-            powers: vec![PowerSpan { caret: 1, end: 3 }],
-            events: vec![
-                Event::Point {
-                    t: 0.1,
-                    x: -15.514020735326524,
-                    y: 1e-120,
-                },
-                Event::Break,
-                Event::Point {
-                    t: 1.0,
-                    x: f64::MAX,
-                    y: f64::MIN_POSITIVE,
-                },
-            ],
-            stop: "done".into(),
+            id: u64::MAX,
+            action: "move".into(),
+            payload: json!({"label": "  ↗\n\tπ ", "position": [f64::MAX, f64::MIN_POSITIVE]}),
+        };
+        let update = Reply::Update {
+            room: "R".into(),
+            tick: 1,
+            stream: "position".into(),
+            payload: json!([0.1, -1.0]),
         };
         let mut bytes = Vec::new();
         send(&mut bytes, &request).unwrap();
-        send(&mut bytes, &response).unwrap();
+        send(&mut bytes, &accepted).unwrap();
+        send(&mut bytes, &update).unwrap();
+        assert_eq!(bytes.iter().filter(|&&b| b == b'\n').count(), 3);
         let mut stream = bytes.as_slice();
         assert_eq!(receive(&mut stream).unwrap(), Some(request));
-        assert_eq!(receive(&mut stream).unwrap(), Some(response));
-        assert_eq!(receive::<Request>(&mut stream).unwrap(), None);
+        assert_eq!(receive(&mut stream).unwrap(), Some(accepted));
+        assert_eq!(receive(&mut stream).unwrap(), Some(update));
+        assert_eq!(receive::<Reply>(&mut stream).unwrap(), None);
     }
 
     #[test]
-    fn plot_viewport_is_independent_of_world_bounds() {
-        let mut description = serde_json::json!({
-            "notation": "y = f(x)",
-            "bounds": [-10.0, 10.0, -5.0, 5.0],
-            "examples": ["x", "x^2"]
-        });
-        let mut plot: Plot = serde_json::from_value(description.clone()).unwrap();
-        assert_eq!(plot.world, None);
-        assert_eq!(serde_json::to_value(&plot).unwrap(), description);
+    fn streams_are_independent_of_actions_and_omitted_when_empty() {
+        let joined = |streams| Reply::Joined {
+            room: "R".into(),
+            actions: vec![],
+            streams,
+        };
+        let mut message = json!({"type": "joined", "room": "R", "actions": []});
+        assert_eq!(serde_json::to_value(joined(vec![])).unwrap(), message);
+        assert_eq!(
+            serde_json::from_value::<Reply>(message.clone()).unwrap(),
+            joined(vec![])
+        );
 
-        plot.world = Some([-15.0, 15.0, -6.0, 6.0]);
-        description["world"] = serde_json::json!(plot.world);
-        assert_eq!(serde_json::from_value::<Plot>(description).unwrap(), plot);
+        let reply = joined(vec![Stream {
+            id: "position".into(),
+            output: "vec2/v1".into(),
+        }]);
+        message["streams"] = json!([{"id":"position", "output":"vec2/v1"}]);
+        assert_eq!(serde_json::to_value(&reply).unwrap(), message);
+        assert_eq!(
+            serde_json::from_value::<Reply>(message.clone()).unwrap(),
+            reply
+        );
+        message["streams"][0]["module"] = json!("private");
+        assert!(serde_json::from_value::<Reply>(message).is_err());
+        assert!(
+            decode::<Reply>(
+                br#"{"type":"update","room":"R","tick":1,"action":"move","payload":[3,4]}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
-    fn submissions_cannot_supply_module_or_origin() {
-        for extra in ["origin", "parser", "evaluator"] {
-            let text = format!(r#"{{"type":"submit","mode":"m","expression":"x","{extra}":0}}"#);
-            assert!(receive::<Request>(&mut text.as_bytes()).is_err());
+    fn envelopes_require_named_fields_and_preserve_payload_types() {
+        for line in [
+            r#"["rooms"]"#,
+            r#"["join","R"]"#,
+            r#"["submit","move",[1,2]]"#,
+            r#"{"type":"submit","action":"a","action":"b","payload":0}"#,
+            r#"{"type":"submit","mode":"a","expression":"x"}"#,
+        ] {
+            assert!(decode::<Request>(line.as_bytes()).is_err(), "{line}");
+            assert!(receive::<Request>(&mut line.as_bytes()).is_err(), "{line}");
         }
+        let reply = br#"["accepted","R",1,"move",[1,2]]"#;
+        assert!(decode::<Reply>(reply).is_err());
+        assert!(receive::<Reply>(&mut reply.as_slice()).is_err());
+
+        for payload in [
+            json!(42),
+            json!([1, 2]),
+            json!("text"),
+            json!(true),
+            json!(null),
+            json!({"type": "x"}),
+        ] {
+            let line = format!(r#"  {{"type":"submit","action":"a","payload":{payload}}}"#);
+            assert_eq!(
+                decode::<Request>(line.as_bytes()).unwrap(),
+                Request::Submit {
+                    action: "a".into(),
+                    payload
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn the_envelope_is_strict_but_meta_and_payload_are_opaque() {
+        let mut joined = json!({
+            "type": "joined", "room": "R", "actions": [{
+                "id": "a", "input": "in/v1", "output": "out/v1", "preview": true,
+                "meta": {"custom": [true, null], "type": "label"}
+            }]
+        });
+        let reply: Reply = serde_json::from_value(joined.clone()).unwrap();
+        assert_eq!(serde_json::to_value(reply).unwrap(), joined);
+        joined["actions"][0]["module"] = json!("private");
+        assert!(serde_json::from_value::<Reply>(joined).is_err());
+
+        for mut message in [
+            json!({"type": "rooms"}),
+            json!({"type": "join", "room": "R"}),
+            json!({"type": "preview", "action": "a", "payload": {"tick": 1}}),
+            json!({"type": "submit", "action": "a", "payload": null}),
+        ] {
+            let request: Request = serde_json::from_value(message.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), message);
+            message["tick"] = json!(1);
+            assert!(serde_json::from_value::<Request>(message).is_err());
+        }
+        assert!(
+            serde_json::from_value::<Reply>(json!({"type": "rejected", "reason": "bad", "id": 1}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn invalid_lines_do_not_consume_the_next_message() {
+        let mut stream = br#"{
+{"type":"tick"}
+{"type":"submit","action":"a"}
+{"type":"submit","action":"a","payload":0,"module":"other"}
+{"type":"rooms"}
+"#
+        .as_slice();
+        for _ in 0..4 {
+            let error = receive::<Request>(&mut stream).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+        assert_eq!(receive(&mut stream).unwrap(), Some(Request::Rooms));
     }
 }

@@ -5,5 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
-gwu-framework.workspace = true
+gwu-expressions.workspace = true
 gwu-wasm-host.workspace = true
+
+[dev-dependencies]
+gwu-framework = { path = "../../crates/framework" }

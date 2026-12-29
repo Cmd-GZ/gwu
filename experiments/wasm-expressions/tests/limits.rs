@@ -1,7 +1,7 @@
 mod common;
 
 use common::Fixture;
-use gwu_framework::Ruleset;
+use gwu_expressions::Ruleset;
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 use serde_json::json;
@@ -35,8 +35,8 @@ fn adjacent_atoms(alias_prefix: Option<&str>, id_len: usize) -> Result {
     );
 
     let lab = Lab::load(&fixture.root, None, &mut Cache::new())?;
-    let room = lab.open(&Ruleset::only(&["normal"]), Point { x: 2., y: 0. })?;
-    let answer = room.evaluate("normal", &"x".repeat(256))?;
+    let pipelines = lab.bind(&Ruleset::only(&["normal"]), Point { x: 2., y: 0. })?;
+    let answer = pipelines.evaluate("normal", &"x".repeat(256))?;
     assert_eq!(answer.postfix.split_ascii_whitespace().count(), 511);
     assert_eq!(answer.value, 2f64.powi(256));
     Ok(())

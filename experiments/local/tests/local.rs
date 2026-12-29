@@ -1,21 +1,22 @@
-//! 用正式客户端会话驱动单独的 RoomServer 进程，直接检查终端显示的轨迹。
+//! 使用终端客户端驱动 gwu-local 子进程，并核对同一套会话的逐行消息。
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
 
 use gwu_client::{Options, run};
-use gwu_protocol::{Event, PowerSpan, Reply, receive};
+use gwu_plot_protocol::{Curve, Event, INPUT, OUTPUT, PowerSpan, Presentation};
+use gwu_protocol::{Reply, receive};
 
 fn replies(input: &str) -> impl Iterator<Item = Reply> {
     let mut bytes = Vec::new();
-    gwu_roomserver::serve(input.as_bytes(), &mut bytes, "[]").unwrap();
+    gwu_local::serve(input.as_bytes(), &mut bytes, None).unwrap();
     let mut stream = io::Cursor::new(bytes);
     std::iter::from_fn(move || receive(&mut stream).unwrap())
 }
 
 fn client(script: &str, pack: Option<&Path>) -> io::Result<String> {
-    let mut server = Command::new(env!("CARGO_BIN_EXE_gwu-roomserver"));
+    let mut server = Command::new(env!("CARGO_BIN_EXE_gwu-local"));
     server.arg("stdio");
     if let Some(path) = pack {
         server.arg("--pack").arg(path);
@@ -52,7 +53,7 @@ fn check(output: &str, shot: &str, expected: impl Fn(f64) -> (f64, f64)) {
 
 #[test]
 fn default_script_switches_modes_in_one_room_with_shared_shot_ids() {
-    let output = client(include_str!("../../../examples/local.txt"), None).unwrap();
+    let output = client(include_str!("../../inputs/local.txt"), None).unwrap();
     assert_eq!(output.lines().next(), Some("可加入房间  Local Room"));
     assert!(!output.contains("拒绝"));
     assert!(!output.contains("命令格式有误"));
@@ -69,34 +70,34 @@ fn default_script_switches_modes_in_one_room_with_shared_shot_ids() {
 fn preview_preserves_source_offsets_and_does_not_consume_a_shot() {
     let mut responses = replies(
         r#"{"type":"join","room":"Local Room"}
-{"type":"preview","mode":"normal","expression":"　2x ^ 2^3 \t"}
-{"type":"submit","mode":"normal","expression":"　2x ^ 2^3 \t"}
+{"type":"preview","action":"normal","payload":{"expression":"　2x ^ 2^3 \t"}}
+{"type":"submit","action":"normal","payload":{"expression":"　2x ^ 2^3 \t"}}
 "#,
     );
-    let Some(Reply::Joined { room, modes }) = responses.next() else {
+    let Some(Reply::Joined { room, actions, .. }) = responses.next() else {
         panic!("未返回房间声明")
     };
     assert_eq!(room, "Local Room");
-    let mut ids: Vec<_> = modes.iter().map(|mode| mode.id.as_str()).collect();
+    let mut ids: Vec<_> = actions.iter().map(|action| action.id.as_str()).collect();
     ids.sort_unstable();
     assert_eq!(ids, ["map", "normal", "velocity"]);
-    assert!(
-        modes
-            .iter()
-            .all(|m| m.symbols.iter().all(|s| s.text != "twice"))
-    );
-    let Some(Reply::Preview {
-        events,
-        powers,
-        stop,
-    }) = responses.next()
-    else {
+    for offer in actions {
+        assert_eq!(offer.input, INPUT);
+        assert_eq!(offer.output, OUTPUT);
+        assert!(offer.preview);
+        let meta: Presentation = serde_json::from_value(offer.meta).unwrap();
+        assert!(meta.plot.is_some());
+        assert!(meta.symbols.iter().all(|s| s.text != "twice"));
+    }
+    let Some(Reply::Preview { action, payload }) = responses.next() else {
         panic!("未返回预览")
     };
-    assert_eq!(events.len(), 129);
-    assert_eq!(stop, "ParameterLimit");
+    assert_eq!(action, "normal");
+    let curve: Curve = serde_json::from_value(payload.clone()).unwrap();
+    assert_eq!(curve.events.len(), 129);
+    assert_eq!(curve.stop, "ParameterLimit");
     assert_eq!(
-        powers,
+        curve.powers,
         [
             PowerSpan { caret: 7, end: 9 },
             PowerSpan { caret: 4, end: 9 }
@@ -104,13 +105,11 @@ fn preview_preserves_source_offsets_and_does_not_consume_a_shot() {
     );
     assert_eq!(
         responses.next(),
-        Some(Reply::Shot {
+        Some(Reply::Accepted {
             room,
             id: 1,
-            mode: "normal".into(),
-            events,
-            powers,
-            stop
+            action,
+            payload,
         })
     );
     assert!(responses.next().is_none());
@@ -157,6 +156,20 @@ fn early_stops_keep_only_accepted_samples_and_allow_another_shot() {
 }
 
 #[test]
+fn an_explicit_empty_file_is_not_an_omitted_pack() {
+    let mut input = b"{\"type\":\"rooms\"}\n".as_slice();
+    let mut output = Vec::new();
+    let reason = gwu_local::serve(&mut input, &mut output, Some("")).unwrap_err();
+    assert!(reason.contains("函数包 JSON"));
+    assert!(output.is_empty());
+    gwu_local::serve(&mut input, &mut output, Some("[]")).unwrap();
+    assert!(matches!(
+        receive(&mut output.as_slice()).unwrap(),
+        Some(Reply::Rooms { .. })
+    ));
+}
+
+#[test]
 fn a_pack_created_after_compilation_needs_no_client_updates() {
     let pid = std::process::id();
     let name = format!("unknown_{pid}");
@@ -191,31 +204,35 @@ fn a_pack_created_after_compilation_needs_no_client_updates() {
 }
 
 #[test]
-fn malformed_requests_do_not_change_origin_or_consume_ids() {
-    let input = r#"{"type":"submit","mode":"normal","expression":"x"}
-{"type":"join","room":"Local Room"}
-{"type":"submit","mode":"normal","expression":"x","origin":[9,7]}
-{"type":"submit","mode":"normal","expression":"x","parser":"complex"}
-{"type":"submit","mode":"graph","expression":"x"}
+fn clients_cannot_control_the_clock_rules_or_origin_and_rejections_keep_ids() {
+    let invalid = r#"{"type":"tick"}
+{"type":"set_rules","actions":["graph"]}
+{"type":"submit","action":"normal","payload":{"expression":"x","origin":[9,7]}}
+{"type":"submit","action":"normal","payload":{"expression":"x","parser":"complex"}}
+{"type":"submit","action":"normal","payload":[1,2]}
+{"type":"submit","action":"normal","payload":["x"]}
+{"type":"submit","action":"graph","payload":{"expression":"x"}}
 {"type":"join","room":"missing"}
-{
-{"type":"submit","mode":"normal","expression":"x"}
-{"type":"join","room":"Local Room"}
-{"type":"submit","mode":"map","expression":"z"}
-"#;
-    let mut responses = replies(input);
-    assert!(
-        matches!(responses.next(), Some(Reply::Rejected { reason }) if reason.contains("请先加入"))
-    );
+{"#;
+    let join = r#"{"type":"join","room":"Local Room"}"#;
+    let normal = r#"{"type":"submit","action":"normal","payload":{"expression":"x"}}"#;
+    let map = r#"{"type":"submit","action":"map","payload":{"expression":"z"}}"#;
+    let input = [normal, join, invalid, normal, join, map].join("\n");
+    let mut responses = replies(&input);
+    assert!(matches!(responses.next(), Some(Reply::Rejected { .. })));
     assert!(matches!(responses.next(), Some(Reply::Joined { .. })));
-    for _ in 0..5 {
-        assert!(matches!(responses.next(), Some(Reply::Rejected { .. })));
+    for request in invalid.lines() {
+        assert!(
+            matches!(responses.next(), Some(Reply::Rejected { .. })),
+            "{request}"
+        );
     }
-    let Some(Reply::Shot { id: 1, events, .. }) = responses.next() else {
+    let Some(Reply::Accepted { id: 1, payload, .. }) = responses.next() else {
         panic!("有效请求失败")
     };
+    let curve: Curve = serde_json::from_value(payload).unwrap();
     assert_eq!(
-        events.first(),
+        curve.events.first(),
         Some(&Event::Point {
             t: 0.0,
             x: 0.0,
@@ -223,6 +240,8 @@ fn malformed_requests_do_not_change_origin_or_consume_ids() {
         })
     );
     assert!(matches!(responses.next(), Some(Reply::Joined { .. })));
-    assert!(matches!(responses.next(), Some(Reply::Shot { id: 2, mode, .. }) if mode == "map"));
+    assert!(
+        matches!(responses.next(), Some(Reply::Accepted { id: 2, action, .. }) if action == "map")
+    );
     assert!(responses.next().is_none());
 }

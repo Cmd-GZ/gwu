@@ -8,7 +8,7 @@ mod sites;
 pub use samples::Sampler;
 pub use sites::Site;
 
-use gwu_framework::{Core, Defaults, Registry, Room, Ruleset};
+use gwu_expressions::{Defaults, Pipelines, Plan, Registry, Ruleset};
 use gwu_wasm_host::Cache;
 use std::path::Path;
 
@@ -28,10 +28,10 @@ pub struct Answer<V = f64> {
 
 type Modules<C, V> = Registry<C, Answer<V>, String>;
 
-/// C 是开房时选定的上下文，V 是每次提交返回的数值、点列或轨迹。
+/// C 是绑定时选定的上下文，V 是每次求值返回的数值、点列或轨迹。
 pub struct Lab<C = Point, V = f64> {
     registry: Modules<C, V>,
-    core: Core,
+    plan: Plan,
     snapshot: String,
 }
 
@@ -51,7 +51,7 @@ impl Lab {
         })
     }
 
-    /// 每次提交完成一次解析和绑定，取样算法可在本次提交中多次求值。
+    /// 每个表达式只解析和绑定一次，取样算法可据此多次求值。
     pub fn load_with_sampler<V: 'static>(
         root: &Path,
         lock: Option<&Path>,
@@ -65,13 +65,13 @@ impl Lab {
 }
 
 impl<V> Lab<Point, V> {
-    pub fn open(
+    pub fn bind(
         &self,
         rules: &Ruleset,
         point: Point,
-    ) -> Result<Room<'_, Point, Answer<V>, String>, String> {
+    ) -> Result<Pipelines<'_, Point, Answer<V>, String>, String> {
         point.validate()?;
-        self.open_with(rules, point)
+        self.bind_with(rules, point)
     }
 }
 
@@ -87,12 +87,12 @@ impl Point {
 
 /// None 只表示对应点的数学结果非有限，保留该点的序号。
 pub type SampleLab = Lab<Vec<Point>, Vec<Option<f64>>>;
-pub type SampleRoom<'a> = Room<'a, Vec<Point>, Answer<Vec<Option<f64>>>, String>;
+pub type SamplePipelines<'a> = Pipelines<'a, Vec<Point>, Answer<Vec<Option<f64>>>, String>;
 
 impl SampleLab {
-    pub fn open(&self, rules: &Ruleset, points: Vec<Point>) -> Result<SampleRoom<'_>, String> {
+    pub fn bind(&self, rules: &Ruleset, points: Vec<Point>) -> Result<SamplePipelines<'_>, String> {
         samples::validate(&points)?;
-        self.open_with(rules, points)
+        self.bind_with(rules, points)
     }
 }
 
@@ -100,7 +100,7 @@ impl<C, V> Lab<C, V> {
     pub fn all_modes(&self) -> Ruleset {
         Ruleset::only(
             &self
-                .core
+                .plan
                 .modes
                 .iter()
                 .map(|m| m.id.as_str())
@@ -108,13 +108,13 @@ impl<C, V> Lab<C, V> {
         )
     }
 
-    fn open_with(
+    fn bind_with(
         &self,
         rules: &Ruleset,
         context: C,
-    ) -> Result<Room<'_, C, Answer<V>, String>, String> {
+    ) -> Result<Pipelines<'_, C, Answer<V>, String>, String> {
         self.registry
-            .open(&self.core, &Defaults::default(), rules, context)
+            .bind(&self.plan, &Defaults::default(), rules, context)
     }
 
     pub fn snapshot(&self) -> &str {

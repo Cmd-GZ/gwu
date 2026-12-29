@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use gwu_framework::{ModeRules, Position, Ruleset};
+use gwu_expressions::{ModeRules, Position, Ruleset};
 use gwu_wasm_expressions::{Lab, Point};
 use gwu_wasm_host::Cache;
 
@@ -78,9 +78,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let lab = Lab::load(&root, lock.as_deref(), &mut cache)?;
     let mode = rule.id.clone();
-    let mut room = lab.open(&Ruleset { modes: vec![rule] }, point)?;
+    let pipelines = lab.bind(&Ruleset { modes: vec![rule] }, point)?;
     eprintln!(
-        "装配并开房 {:?}，编译 {} 个不同模块",
+        "装配并绑定 {:?}，编译 {} 个不同模块",
         started.elapsed(),
         cache.len()
     );
@@ -94,7 +94,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("已写入 {}", path.display());
     }
     if list {
-        for offer in room.modes() {
+        for offer in pipelines.modes() {
             println!("{}　{}", offer.id, offer.title);
             for s in offer.symbols {
                 println!("  {}　{}", s.usage, s.description);
@@ -106,7 +106,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let source = expression.as_deref().unwrap_or("2^3^2");
     let start = Instant::now();
-    let result = room.submit(&mode, source)?.result;
+    let result = pipelines.evaluate(&mode, source)?;
     let elapsed = start.elapsed();
     println!("{source} → {} = {}", result.postfix, result.value);
     if sites {
@@ -126,7 +126,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
     }
-    eprintln!("单次提交 {elapsed:?}");
+    eprintln!("单次求值 {elapsed:?}");
     Ok(())
 }
 
