@@ -2,7 +2,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::{Bundle, Modules, adapter, state::State};
+use crate::{
+    Bundle, Modules, adapter,
+    state::{Scope, State, encode_state},
+};
 use gwu_framework::{Core, Defaults, Interface, Route, Source};
 use gwu_protocol::{Reply, Request, json};
 use gwu_wasm_host::{Cache, MAX_MODULE, artifact};
@@ -16,7 +19,11 @@ const MAX_LOCK: usize = 1024 * 1024;
 struct Declaration {
     version: u32,
     id: String,
-    #[serde(deserialize_with = "json::object")]
+    #[serde(
+        default,
+        skip_serializing_if = "State::is_empty",
+        deserialize_with = "json::object"
+    )]
     state: State,
     #[serde(default, deserialize_with = "json::objects")]
     actions: Vec<Action>,
@@ -50,13 +57,13 @@ struct Task {
 enum Selection {
     Module {
         module: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        field: Option<String>,
+        #[serde(default, skip_serializing_if = "Scope::is_shared")]
+        field: Scope,
     },
     Default {
         default: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        field: Option<String>,
+        #[serde(default, skip_serializing_if = "Scope::is_shared")]
+        field: Scope,
     },
 }
 
@@ -140,7 +147,7 @@ struct Binding {
     name: String,
     path: String,
 }
-type Bindings = BTreeMap<String, BTreeMap<Option<String>, Binding>>;
+type Bindings = BTreeMap<String, BTreeMap<Scope, Binding>>;
 
 fn resolve(
     spec: &mut Declaration,
@@ -152,7 +159,7 @@ fn resolve(
     }
     let mut needed = Bindings::new();
     let mut select = |item: &mut Selection, path: &str| -> Result<String, String> {
-        let (source, field) = match item {
+        let (source, mut field) = match item {
             Selection::Module { module, field } => (Source::Module(module.clone()), field.clone()),
             Selection::Default { .. } if locked => {
                 return Err(format!("{path} 锁定后仍依赖默认项"));
@@ -161,6 +168,9 @@ fn resolve(
                 (Source::Default(default.clone()), field.clone())
             }
         };
+        if spec.state.is_empty() && field.is_shared() {
+            field = Scope::Stateless;
+        }
         let id = source
             .resolve(defaults)
             .map_err(|e| format!("{path} {e}"))?;
@@ -171,8 +181,9 @@ fn resolve(
             .or_insert_with(|| {
                 // 两个标识都可包含括号、引号等字符。分别转义，避免歧义和位置编号。
                 let name = match &field {
-                    Some(key) => format!("{id:?}，字段 {key:?}"),
-                    None => id.to_owned(),
+                    Scope::Field(key) => format!("{id:?}，字段 {key:?}"),
+                    Scope::Stateless => format!("{id:?}，无状态"),
+                    Scope::Shared => format!("{id:?}"),
                 };
                 Binding {
                     name,
@@ -217,7 +228,7 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
     let (mut snapshot, defaults) = read(&mut inputs, lock)?;
     let (core, needed) = resolve(&mut snapshot.core, &defaults, locked)?;
     let initial = snapshot.core.state.initial()?;
-    adapter::encode_state(&initial)?;
+    encode_state(&initial)?;
     let mut files = BTreeMap::new();
     for Package { id, source } in snapshot.modules.drain(..) {
         if id.trim().is_empty() || files.insert(id.clone(), source).is_some() {
@@ -245,11 +256,7 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
                     binding.path, binding.name, source.file
                 )
             };
-            let required = snapshot
-                .core
-                .state
-                .format(field.as_deref())
-                .map_err(error)?;
+            let required = snapshot.core.state.format(&field).map_err(error)?;
             adapter::register(
                 &mut registry,
                 cache,

@@ -35,11 +35,16 @@ func _run() -> void:
 	var link := Link.new()
 	root.add_child(link)
 	var formats := {}
+	var fields := {}
 	var results := []
 	link.actions_received.connect(func(room, actions):
 		if room == "lab":
 			for action in actions:
 				formats[action.input] = action.id
+				if action.input == "point/v1":
+					for field in action.meta.fields:
+						if field.type == "integer":
+							fields[field.id] = int(field.default)
 	)
 	link.answered.connect(func(request, reply):
 		results.append([request.payload, reply.type, reply.get("id"), reply.get("payload")])
@@ -47,7 +52,7 @@ func _run() -> void:
 	link.failed.connect(func(reason): push_error(reason))
 	link.start(pipe)
 	link._process(0)
-	if not formats.has("vec2i/v1") or not formats.has("command/v1"):
+	if not formats.has_all(["vec2i/v1", "command/v1", "point/v1"]) or fields != {"x": 0, "y": 0}:
 		push_error("房间缺少输入格式")
 		link.close()
 		quit(1)
@@ -58,6 +63,10 @@ func _run() -> void:
 	link.send_action(formats["command/v1"], "/swap", true)
 	link.send_action(formats["command/v1"], "unknown")
 	link.send_action(formats["command/v1"], "/swap")
+	fields.y = -7
+	link.send_action(formats["point/v1"], fields)
+	fields.y = 80
+	link.send_action(formats["command/v1"], "/swap")
 	link._process(0)
 	link.close()
 	# 保留发送端的整数快照。Godot 将 JSON 数字读成浮点数。
@@ -66,6 +75,8 @@ func _run() -> void:
 			["/swap", "preview", null, [3.0, 2.0]],
 			["unknown", "rejected", null, null],
 			["/swap", "accepted", 2.0, [3.0, 2.0]],
+			[{"x": 0, "y": -7}, "accepted", 3.0, [0.0, -7.0]],
+			["/swap", "accepted", 4.0, [-7.0, 0.0]],
 	]:
 		push_error("动作与回复不符 " + str(results))
 		quit(1)

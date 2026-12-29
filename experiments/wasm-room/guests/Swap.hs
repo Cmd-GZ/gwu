@@ -3,9 +3,8 @@
 module Swap where
 
 import Buffer (runUtf8)
-import Control.Monad (guard)
+import Coordinates (coordinate)
 import qualified Data.Text as T
-import Data.Text.Read (decimal)
 import Foreign (Ptr, Word8)
 
 foreign export ccall "gwu_describe_v1" describe :: Ptr Word8 -> Int -> Int -> Int -> IO Int
@@ -18,16 +17,6 @@ describe = runUtf8 65536 $ \option text ->
                \\"input\":\"command/v1\",\"output\":\"vec2i/v1\",\"preview\":true,\
                \\"meta\":{\"commands\":[\"/swap\"]}}"
     else Left "invalid vec2i/v1 initial state"
-
-coordinate :: T.Text -> Maybe Int
-coordinate text = do
-  let (sign, digits) = case T.stripPrefix "-" text of
-        Just rest -> (negate, rest)
-        Nothing -> (id, text)
-  guard (T.length digits <= 7 && (digits == "0" || not (T.isPrefixOf "0" digits)))
-  Right (value, "") <- pure (decimal digits)
-  guard (value <= 1000000)
-  pure (sign value)
 
 vector :: T.Text -> Maybe (Int, Int)
 vector text = do

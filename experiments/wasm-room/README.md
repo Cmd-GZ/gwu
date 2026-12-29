@@ -43,7 +43,7 @@ room=../target/release/gwu-wasm-room
 
 ### 给已有模块增加独立状态
 
-原例中每个模块都读写同一对坐标。若要保存两对坐标，可以将 `core.json` 的 `state` 改为下面的对象，保持原来的模块二进制不变。
+原例中每个模块都能访问同一对坐标。若要保存两对坐标，可以将 `core.json` 的 `state` 改为下面的对象，保持原来的模块二进制不变。
 
 ```json
 {"fields":[
@@ -52,7 +52,7 @@ room=../target/release/gwu-wasm-room
 ]}
 ```
 
-采用 `fields` 后，所有步骤和定时任务都需要选定一个字段。给 `set` 的 `store` 步骤和 `position` 的 `motion` 默认引用各加一个 `"field":"a"`，再把 `run` 的 `steps` 换成下面的列表。
+采用 `fields` 后，需要状态的步骤和定时任务都要选定一个字段。给 `set` 的 `store` 步骤和 `position` 的 `motion` 默认引用各加一个 `"field":"a"`，再把 `run` 的 `steps` 换成下面的列表。
 
 ```json
 [{"module":"command","field":"a"},{"module":"store","field":"b"}]
@@ -61,6 +61,24 @@ room=../target/release/gwu-wasm-room
 此时 `/swap` 读取 a，将交换结果写到 b。若仍用初值，操作后 a 为 `[2,3]`，b 为 `[3,2]`。同一个 `store` 只需编译一次。每个绑定分别核验初值，模块看到的状态仍是一个向量。字段名属于 Core，玩家不能通过请求切换字段。
 
 [状态适配器](src/state.rs)只替换所选字段。预览、后续步骤失败或组合后总状态超过 8 KiB 时，整次变化都会丢弃。时钟任务沿用同一规则。[实际客体对照](tests/bundles.rs)还分别调度两份坐标并恢复锁文件。[异常客体测试](tests/abi.rs)验证了跨字段回滚。这里限制了模块直接接收的状态，步骤之间仍可通过载荷传递信息。
+
+### 只处理输入的组件
+
+把[多字段动作](tests/point.json)追加到 `core.json` 的 `actions`，即可在原房间里使用另一种输入。
+
+```jsonl
+{"type":"submit","action":"place","payload":{"x":2,"y":-7}}
+```
+
+[Point](guests/Point.hs) 用 `meta.fields` 声明两个整数及其默认值。它只把对象转换成 `[2,-7]`。写入仍由 `store` 负责。单独使用第一步也能开房。客户端始终只发一个请求，内部步骤不会自动变成公开动作。
+
+| Core 的状态声明 | 步骤或定时任务省略 `field` 时 | 显式指定 `"field":null` 时 |
+|---|---|---|
+| 省略 `state` | 无状态 | 无状态 |
+| `format` 与 `initial` | 共享整个值 | 无状态 |
+| `fields` 列表 | 拒绝装配，需要选定字段或明确放弃状态 | 无状态 |
+
+无状态绑定从接口探测开始就收不到状态字节。模块描述省略 `state`，响应不能含 `next`，连 `"next":null` 也会被拒绝。[装配测试](tests/bundles.rs)用同一份 Point 文件分别在三种房间中恢复锁定配置、预览和提交。默认示例不加载 Point。
 
 ### 锁定一次选择
 
@@ -96,10 +114,10 @@ cargo run --release --locked --example reuse
 
 | 入口 | 输入 | 输出 |
 |---|---|---|
-| `gwu_describe_v1` | 房间初值的紧凑 JSON，`option = 0` | 以 `abi`、`kind`、`state`、`output` 声明接口。`step` 另需 `input`，可声明 `preview` 与 `meta`。模块可直接拒绝不合法的初值。 |
+| `gwu_describe_v1` | 所绑定初值的紧凑 JSON 或零字节，`option = 0` | 以 `abi`、`kind`、`output` 和可选的 `state` 声明接口。`step` 另需 `input`，可声明 `preview` 与 `meta`。模块可直接拒绝不合法的初值。 |
 | `gwu_apply_v1` | 当前候选状态与动作载荷各序列化一次，紧密相接 | 必须有 `payload`，可附带 `next` |
 | `gwu_tick_v1` | 当前候选状态与下一拍编号各序列化一次，紧密相接 | 可选 `next` 和 `payload`。省略 `payload` 时不发事件。 |
 
-两个执行入口的 `option` 是第一段的**字节长度**。省略 `next` 保持当前状态，显式返回 `"next":null` 则把状态设成 JSON 空值。相同的区别也适用于任务是否发送值为 `null` 的事件。任一步拒绝或返回错误结构，房间丢弃该次候选变化。示例 [C 模块](guests/vector.c) 限定向量由两个介于负一百万和正一百万之间的整数组成。[Haskell 模块](guests/Swap.hs) 只解释自己的命令和这份状态。
+两个执行入口的 `option` 是第一段的**字节长度**。无状态时为 0，绑定的值恰为 JSON `null` 时为 4。有状态组件省略 `next` 会保留原值，显式返回 `"next":null` 则把状态设成 JSON 空值。相同的区别也适用于任务是否发送值为 `null` 的事件。任一步拒绝或返回错误结构，房间丢弃该次候选变化。示例 [C 模块](guests/vector.c) 限定向量由两个介于负一百万和正一百万之间的整数组成。[Haskell 模块](guests/Swap.hs) 仅解释自己的命令和这份状态。
 
 当前试验将单次客体交换限制为 16 KiB，整份房间状态最多 8 KiB。`stdio` 的请求行最多 1 MiB，数值与超限处理见[本地协议](../../docs/specs/protocol.md)。单个文件上限 8 MiB，作者声明和目录各限 256 KiB，锁定清单限 1 MiB。仅用于本地可信目录。摘要用于识别版本，无法认证发布者。尚无面向第三方上传的权限隔离、远程下载、磁盘预编译或通用状态迁移。此处的文件格式、JSON 编码和 ABI 均未冻结。

@@ -1,0 +1,10 @@
+{
+  "id": "place",
+  "input": "point/v1",
+  "output": "vec2i/v1",
+  "preview": true,
+  "steps": [
+    { "module": "point", "field": null },
+    { "module": "store" }
+  ]
+}

@@ -76,11 +76,111 @@ impl Fixture {
         fs::write(self.0.join(file), data).unwrap();
     }
 
+    fn core(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.0.join("core.json")).unwrap()).unwrap()
+    }
+
     fn join(&self) -> Result<gwu_roomserver::Session<'static, Value>, String> {
         let mut session = Bundle::load(&self.0, None, &mut Cache::new())?.open("R")?;
         session.handle(Request::Join { room: "R".into() })?;
         Ok(session)
     }
+}
+
+fn stateless(info: &str) -> String {
+    info.replace(r#""state":"counter/v1","#, "")
+}
+
+#[test]
+fn unbound_steps_and_tasks_cannot_change_state_even_to_null() -> Result<(), String> {
+    let dir = Fixture::new();
+    let mut spec = dir.core();
+    spec["actions"][0]["steps"][0]["field"] = Value::Null;
+    spec["tasks"][0]["source"]["field"] = Value::Null;
+    dir.write("core.json", spec.to_string());
+    dir.write(
+        "step.wasm",
+        guest(&stateless(STEP), APPLY, NULL_REPLY, r#"{"payload":3}"#),
+    );
+    dir.write(
+        "task.wasm",
+        guest(&stateless(TASK), TICK, r#"{"next":7,"payload":0}"#, "{}"),
+    );
+    let mut live = dir.join()?;
+    let submit = |n| Request::Submit {
+        action: "send".into(),
+        payload: json!(n),
+    };
+    for action in [
+        Request::Preview {
+            action: "send".into(),
+            payload: json!(1),
+        },
+        submit(1),
+    ] {
+        let err = live.handle(action).unwrap_err();
+        assert!(err.contains("无状态"), "{err}");
+    }
+    let err = live.tick().unwrap_err();
+    assert!(err.contains("无状态"), "{err}");
+    assert_eq!(live.room().clock(), 0);
+    assert!(
+        matches!(live.handle(submit(2))?, Reply::Accepted {id:1, payload, ..} if payload == json!(3))
+    );
+    assert_eq!(live.room().state(), &json!("初"));
+    Ok(())
+}
+
+#[test]
+fn scope_must_agree_with_the_room_and_the_guest() -> Result<(), String> {
+    let dir = Fixture::new();
+    let mut spec = dir.core();
+    let step = "/actions/0/steps/0/field";
+    spec["actions"][0]["steps"][0]["field"] = Value::Null;
+    dir.write("core.json", spec.to_string());
+    let reason = dir.join().err().expect("有状态组件不能绑定为空");
+    assert!(
+        reason.contains("counter/v1") && reason.contains("无状态"),
+        "{reason}"
+    );
+    dir.write("step.wasm", guest(&stateless(STEP), APPLY, "{}", "{}"));
+    spec["state"] = json!({"fields":[{"id":"x","format":"counter/v1","initial":7}]});
+    *spec.pointer_mut(step).unwrap() = json!("x");
+    dir.write("core.json", spec.to_string());
+    let reason = dir.join().err().expect("无状态组件不能绑定字段");
+    assert!(
+        reason.contains("counter/v1") && reason.contains("无状态"),
+        "{reason}"
+    );
+    spec.as_object_mut().unwrap().remove("state");
+    spec["tasks"] = json!([]);
+    for invalid in [json!("x"), json!(false), json!([]), json!({})] {
+        *spec.pointer_mut(step).unwrap() = invalid;
+        dir.write("core.json", spec.to_string());
+        assert!(dir.join().is_err(), "{spec}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_room_can_publish_clock_events_without_any_actions_or_state() -> Result<(), String> {
+    let dir = Fixture::new();
+    dir.write(
+        "core.json",
+        r#"{"version":1,"id":"ticks","tasks":[
+        {"stream":"count","source":{"module":"task"},"output":"other/v1"}
+    ]}"#,
+    );
+    dir.write(
+        "task.wasm",
+        guest(&stateless(TASK), TICK, "{}", r#"{"payload":2}"#),
+    );
+    let mut live = dir.join()?;
+    assert!(live.tick()?.is_empty());
+    assert!(
+        matches!(live.tick()?.as_slice(), [Reply::Update {tick:2, payload, ..}] if payload == &json!(2))
+    );
+    Ok(())
 }
 
 impl Drop for Fixture {

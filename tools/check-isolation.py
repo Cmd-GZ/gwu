@@ -78,6 +78,7 @@ def with_godot(tree, env):
     core = room / "core.json"
     config = json.loads(core.read_text(encoding="utf-8"))
     config["tasks"] = []
+    config["actions"].append(json.loads((room / "tests/point.json").read_text(encoding="utf-8")))
     core.write_text(json.dumps(config), encoding="utf-8")
     project = tree / "link"
     project.mkdir()

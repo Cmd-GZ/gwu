@@ -205,6 +205,76 @@ fn one_binary_binds_to_two_coordinates_without_seeing_neighboring_fields() -> Re
 }
 
 #[test]
+fn a_stateless_form_is_reusable_alone_and_before_a_scoped_writer() -> Result<(), String> {
+    let dir = Directory::copy();
+    let wasm = "target/guests/point.wasm";
+    fs::copy(Path::new(ROOT).join(wasm), dir.0.join(wasm)).expect("请先运行 build-guests.sh");
+    let action: Value = serde_json::from_str(include_str!("point.json")).unwrap();
+    let mut alone = action.clone();
+    alone["steps"] = json!([{"module":"point"}]);
+    let mut scoped = action.clone();
+    scoped["steps"][1]["field"] = json!("pos");
+    let shared = json!({"format":"vec2i/v1","initial":[1,2]});
+    let split = json!({"fields":[
+        {"id":"pos","format":"vec2i/v1","initial":[1,2]},
+        {"id":"note","format":"text/v1","initial":"本地"}
+    ]});
+    let mut cache = Cache::new();
+    for (entry, state, expected) in [
+        (alone, None, Value::Null),
+        (action, Some(shared), json!([-2, 3])),
+        (scoped, Some(split), json!({"pos":[-2,3],"note":"本地"})),
+    ] {
+        let mut spec = json!({"version":1,"id":"point","actions":[entry]});
+        if let Some(state) = state {
+            spec["state"] = state;
+        }
+        dir.write("core.json", &spec);
+        // 客体在探测和执行时都会主动拒绝非空状态字节。
+        let bundle = Bundle::load(&dir.0, None, &mut cache)?;
+        let locked: Value = serde_json::from_str(bundle.snapshot()).unwrap();
+        assert_eq!(
+            locked.pointer("/core/actions/0/steps/0/field"),
+            Some(&Value::Null)
+        );
+        dir.write("locked.json", &locked);
+        let restored = Bundle::load(&dir.0, Some(&dir.0.join("locked.json")), &mut cache)?;
+        assert_eq!(restored.snapshot(), bundle.snapshot());
+        let mut live = restored.open("test")?;
+        let Reply::Joined { actions, .. } = live.handle(Request::Join {
+            room: "test".into(),
+        })?
+        else {
+            panic!("入房失败")
+        };
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].meta["fields"][0]["id"], "x");
+        assert_eq!(actions[0].meta["fields"][1]["id"], "y");
+        let initial = live.room().state().clone();
+        for bad in [
+            json!([2, 3]),
+            json!({"x":1}),
+            json!({"x":1,"y":0,"z":3}),
+            json!({"x":1.25,"y":2}),
+            json!({"x":0,"y":1000001}),
+        ] {
+            assert!(submit(&mut live, "place", bad).is_err());
+        }
+        let payload = json!({"y":3,"x":-2});
+        let result = live.handle(Request::Preview {
+            action: "place".into(),
+            payload: payload.clone(),
+        })?;
+        assert!(matches!(result,Reply::Preview { payload, .. } if payload == json!([-2,3])));
+        assert_eq!(*live.room().state(), initial);
+        assert_eq!(submit(&mut live, "place", payload)?, (1, json!([-2, 3])));
+        assert_eq!(*live.room().state(), expected);
+    }
+    assert_eq!(cache.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn field_diagnostics_do_not_depend_on_unrelated_action_order() -> Result<(), String> {
     let dir = Directory::copy();
     let mut catalog = dir.read("catalog.json");

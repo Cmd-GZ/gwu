@@ -3,9 +3,12 @@ use gwu_protocol::json;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub(super) enum State {
+    #[default]
+    #[serde(skip)]
+    Empty,
     Shared {
         format: String,
         initial: Value,
@@ -14,6 +17,17 @@ pub(super) enum State {
         #[serde(deserialize_with = "json::objects")]
         fields: Vec<Field>,
     },
+}
+
+/// 缺省沿用整份共享状态。显式 field: null 从接口探测起就切断状态访问。
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Scope {
+    #[default]
+    #[serde(skip)]
+    Shared,
+    Field(String),
+    Stateless,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -25,8 +39,13 @@ pub(super) struct Field {
 }
 
 impl State {
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
     pub fn initial(&self) -> Result<Value, String> {
         match self {
+            Self::Empty => Ok(Value::Null),
             Self::Shared { format, initial } if !format.trim().is_empty() => Ok(initial.clone()),
             Self::Split { fields } if !fields.is_empty() => {
                 let mut values = Map::new();
@@ -48,32 +67,57 @@ impl State {
     }
 
     // 分字段后不再提供读取整个房间的隐式回退。
-    pub fn format(&self, field: Option<&str>) -> Result<&str, String> {
-        match (self, field) {
-            (Self::Shared { format, .. }, None) => Ok(format),
-            (Self::Split { fields }, Some(id)) => fields
+    pub fn format(&self, scope: &Scope) -> Result<Option<&str>, String> {
+        match (self, scope) {
+            (_, Scope::Stateless) => Ok(None),
+            (Self::Shared { format, .. }, Scope::Shared) => Ok(Some(format)),
+            (Self::Split { fields }, Scope::Field(id)) => fields
                 .iter()
-                .find(|f| f.id == id)
-                .map(|f| f.format.as_str())
+                .find(|f| &f.id == id)
+                .map(|f| Some(f.format.as_str()))
                 .ok_or_else(|| format!("未声明状态字段「{id}」")),
-            (Self::Shared { .. }, Some(id)) => Err(format!("共享状态没有字段「{id}」")),
-            (Self::Split { .. }, None) => Err("该绑定需要指定状态字段 field".into()),
+            (Self::Shared { .. }, Scope::Field(id)) => Err(format!("共享状态没有字段「{id}」")),
+            (Self::Split { .. }, Scope::Shared) => Err("该绑定需要指定状态字段 field".into()),
+            (Self::Empty, _) => Err("房间未声明状态".into()),
         }
     }
 }
 
-pub(super) fn read<'a>(state: &'a Value, field: Option<&str>) -> Result<&'a Value, String> {
-    match field {
-        None => Ok(state),
-        Some(id) => state.get(id).ok_or_else(|| format!("缺少状态字段「{id}」")),
+pub(super) fn encode_state(state: &Value) -> Result<Vec<u8>, String> {
+    let bytes = serde_json::to_vec(state).map_err(|e| e.to_string())?;
+    if bytes.len() > 8 * 1024 {
+        return Err("房间状态超过 8 KiB".into());
     }
+    Ok(bytes)
 }
 
-pub(super) fn replace(state: &Value, field: Option<&str>, next: Value) -> Result<Value, String> {
-    let Some(id) = field else { return Ok(next) };
-    let mut updated = state.clone();
-    *updated
-        .get_mut(id)
-        .ok_or_else(|| format!("缺少状态字段「{id}」"))? = next;
-    Ok(updated)
+impl Scope {
+    pub fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared)
+    }
+
+    pub fn encode(&self, state: &Value) -> Result<Vec<u8>, String> {
+        let value = match self {
+            Self::Stateless => return Ok(Vec::new()),
+            Self::Shared => state,
+            Self::Field(id) => state
+                .get(id)
+                .ok_or_else(|| format!("缺少状态字段「{id}」"))?,
+        };
+        encode_state(value)
+    }
+
+    pub fn replace(&self, state: &Value, next: Value) -> Result<Value, String> {
+        match self {
+            Self::Stateless => Err("无状态组件不能返回 next".into()),
+            Self::Shared => Ok(next),
+            Self::Field(id) => {
+                let mut updated = state.clone();
+                *updated
+                    .get_mut(id)
+                    .ok_or_else(|| format!("缺少状态字段「{id}」"))? = next;
+                Ok(updated)
+            }
+        }
+    }
 }

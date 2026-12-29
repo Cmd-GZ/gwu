@@ -37,4 +37,4 @@ python3 client/run.py --test-render
 - `--build-only` 只构建本机桥接库并导入资源，之后可在编辑器打开 [project.godot](../../client/godot/project.godot)。
 - [无窗口集成测试](../../client/godot/tests/smoke.gd)加载正式场景和桥接库，检查空白启动、预览、错误恢复、模式切换、重播和外部函数包。它不检查像素或真实设备的输入法。
 - [窗口渲染测试](../../client/godot/tests/render.gd)读取帧缓冲区，检查边界投影、虚线预览和断点。边界和分段路径由测试提供。Linux 无桌面环境可用 `LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1920x1200x24' python3 client/run.py --test-render`。
-- [独立连接测试](../../client/godot/tests/room_link.gd)通过 `python3 tools/check-isolation.py --godot` 运行，另需 [Wasm 房间工具链](../../experiments/wasm-room/README.md)。脚本只复制连接和测试脚本，在临时房间副本去掉主动推送后，直接接入真实的 `stdio` 进程。依次提交坐标、预览交换、发送错误命令、正式交换。这个测试使用阻塞管道，正式绘图界面仍走异步本地桥接。
+- [独立连接测试](../../client/godot/tests/room_link.gd)通过 `python3 tools/check-isolation.py --godot` 运行，另需 [Wasm 房间工具链](../../experiments/wasm-room/README.md)。脚本只复制连接和测试脚本，在临时房间副本去掉主动推送并加入[多字段动作](../../experiments/wasm-room/tests/point.json)，直接接入真实的 `stdio` 进程。向量、命令文本和按 `meta.fields` 组装的对象走同一个 `send_action`。测试核对预览、拒绝、提交及发送后继续编辑时的参数快照。这里使用阻塞管道，不创建可见控件。绘图界面仍走异步本地桥接。

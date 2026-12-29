@@ -20,8 +20,8 @@
 | 没有玩家输入时会怎样 | [宿主](../crates/roomserver/src/driver.rs)有独立计时循环。[向量测试](../crates/roomserver/tests/vectors.rs)覆盖一次提交后保持连接且无新输入、关闭全部动作、断连后推进、重连及双房间隔离。 |
 | 提取内置逻辑会影响谁 | 向量测试分别调用内置 `/swap` 和两段组合。客户端只看到 `run`，无法调用内部模块。[跨语言对照](../experiments/wasm-room/tests/substitution.rs)用相同请求复核原生与 Wasm 实现的回复、状态、时钟与编号。拒绝时允许客体诊断附带模块位置。 |
 | 一个动作能否接收多个字段 | [位移实验](../crates/roomserver/tests/structured_input.rs)按动作元数据构造参数。处理器一次校验坐标轴与位移，从房间读取起点。预览与提交走相同路径。 |
-| 分开的输入能否共用发包入口 | [收发实验](../crates/roomserver/tests/delivery.rs)在进程内模拟多连接，验证全房、队内和私有消息，拒绝伪造身份或调用内部组件。[独立连接测试](../client/godot/tests/room_link.gd)让 Godot 通过同一条本地连接向真实 Wasm 房间提交坐标和文本，不加载绘图适配器。 |
-| 组件是否需要理解整份房间状态 | [状态字段实验](../experiments/wasm-room/tests/bundles.rs)把同一份二进制绑定到两个不同字段。[异常测试](../experiments/wasm-room/tests/abi.rs)验证动作和时钟步骤跨字段整体回滚。 |
+| 分开的输入能否共用发包入口 | [收发实验](../crates/roomserver/tests/delivery.rs)在进程内模拟多连接，验证全房、队内和私有消息，拒绝伪造身份或调用内部组件。[独立连接测试](../client/godot/tests/room_link.gd)让 Godot 通过同一入口向真实 Wasm 房间提交向量、文本和多字段对象，不加载绘图适配器。 |
+| 组件是否需要理解整份房间状态 | [装配实验](../experiments/wasm-room/tests/bundles.rs)把同一份二进制绑定到两个不同字段，也让不接触状态的输入组件在三种房间中复用。[异常测试](../experiments/wasm-room/tests/abi.rs)验证拒绝越权写入及跨字段整体回滚。 |
 | 跨语言是否必须借用公式 | [Wasm 房间](../experiments/wasm-room/README.md)仅靠声明装配 C 写入、Haskell 命令和独立的定时任务。[标准输入输出测试](../experiments/wasm-room/tests/stdio.rs)通过真实进程复核无输入推进。[字节流测试](../experiments/wasm-host/tests/byte_route.rs)另验证非 JSON 的原始字节。 |
 | 替换文件会影响旧房间吗 | [装配测试](../experiments/wasm-room/tests/bundles.rs)覆盖同名新旧房间、默认项升级、快照恢复、缺件与缓存命中后的复核。[引擎测试](../experiments/wasm-host/src/tests.rs)用弱引用检查只回收无绑定、无房间引用的代码。 |
 
