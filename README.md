@@ -9,7 +9,7 @@ Graphwar Universe (GWU) 是一个以数学函数弹道对战游戏 [Graphwar](ht
 
 ## 当前状态
 
-项目处于原型阶段。已有两个可独立运行的本地实验，分别验证[乘方分组](#乘方分组)和[复数轨迹](#复数轨迹)。[RoomServer 入口](crates/roomserver/src/main.rs) 仍只输出版本号，房间运行时、网络层及图形客户端尚未实现。
+项目处于原型阶段。可在本机验证[乘方分组](#乘方分组)、[复数轨迹](#复数轨迹)和[房间规则切换](#房间规则切换)。当前房间只接受单个本地玩家的提交，尚未接入网络或图形客户端。
 
 ## 本地运行
 
@@ -57,9 +57,31 @@ cargo run --example fields -- 'i*z' 1 0
 
 速度场使用四阶龙格–库塔法（RK4）。每步从同一起点试算一个整步和两个半步，取两个半步的结果 $q$。若两个候选终点相距超过 $10^{-8}\max(1,\mid q\mid)$，则舍弃本步并停止。任一模式遇到非有限值也会停止。若有轨迹提前结束，实验会保留此前通过检查的点并以非零状态退出。这个局部检查无法保证全程误差，也无法定位所有奇点。
 
+### 房间规则切换
+
+让两个房间共用一份 Core，然后只让甲房间换局。
+
+```sh
+cargo run -p gwu-roomserver -- rules
+```
+
+```text
+首局   甲 [map, velocity]   乙 [map, velocity]
+换局   甲 [map]   乙 [map, velocity]
+甲 velocity i   拒绝，本局未开放模式「velocity」
+甲 map i   #1   t=1   (0, 0)   ParameterLimit
+乙 velocity i   #1   t=1   (0, 1)   ParameterLimit
+```
+
+[RoomServer 的装配代码](crates/roomserver/src/lib.rs)提供默认解析器、两种求值器与 Core 声明。[框架](crates/framework/src/registry.rs)在开房时核对每条管线交换的 Rust 类型。选定的求值器一次接收整条表达式，逐点运算留在数学模块内。
+
+[房间](crates/framework/src/room.rs)按本局允许的模式 ID 受理表达式，从自己的状态读取发射点。每个房间独立编号，拒绝请求不占用编号。切换 Ruleset 时先检查新规则，全部通过后再替换生效表。函数包中的一元复函数可以有多个名字，按函数 ID 禁用时会移除全部别名。按记法禁用时仍可用其他名字调用。可见记法和实际能调用的函数由[同一次筛选](crates/framework/src/vocabulary.rs)产生。
+
+这套验证使用同一进程内的可信、无状态模块。默认清单与 Core 暂用 Rust 数据结构表示。模块发现、第三方代码隔离和跨语言接口仍待验证。
+
 ### 验证
 
-运行 `cargo test --workspace` 可检查[乘方分组](crates/roomserver/examples/powers/tests.rs)与[复数轨迹](crates/complex-fields/tests/trajectories.rs)。用 `cargo test -p gwu-complex-fields --test trajectories -- --nocapture --test-threads=1` 查看各用例相对解析解的最大位置误差。运行 `cargo run -p gwu-roomserver` 可查看 RoomServer 版本号。
+运行 `cargo test --workspace` 可检查[乘方分组](crates/roomserver/examples/powers/tests.rs)、[复数轨迹](crates/complex-fields/tests/trajectories.rs)、[函数调用](crates/complex-fields/tests/functions.rs)、[模块绑定](crates/framework/tests/bindings.rs)与[房间规则隔离](crates/roomserver/tests/rounds.rs)。用 `cargo test -p gwu-complex-fields --test trajectories -- --nocapture --test-threads=1` 查看各用例相对解析解的最大位置误差。运行 `cargo run -p gwu-roomserver` 可查看 RoomServer 版本号。
 
 ## 文档索引
 

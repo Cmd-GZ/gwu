@@ -19,6 +19,6 @@
 mod expression;
 mod trajectory;
 
-pub use expression::parse;
+pub use expression::{Unary, parse, parse_with, valid_function_name};
 pub use num_complex::Complex64;
 pub use trajectory::{STEPS, Sample, Stop, Trajectory, displacement, velocity};

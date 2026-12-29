@@ -16,8 +16,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gwu-framework"
+version = "0.1.0"
+
+[[package]]
 name = "gwu-roomserver"
 version = "0.1.0"
+dependencies = [
+ "gwu-complex-fields",
+ "gwu-framework",
+]
 
 [[package]]
 name = "num-complex"
