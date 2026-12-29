@@ -97,7 +97,10 @@ fn main() -> Result<()> {
             other.submit("normal", INPUT),
             Err(SubmitError::Parse(_))
         ));
-        assert_eq!(other.submit("normal", "x**3**2")?.result, answer);
+        let alternative = other.submit("normal", "x**3**2")?.result;
+        assert_eq!(alternative.postfix, answer.postfix);
+        assert_eq!(alternative.value, answer.value);
+        assert_ne!(alternative.sites, answer.sites);
         assert_eq!(room.submit("normal", INPUT)?.result, answer);
         assert_eq!(cache.len(), 2);
 

@@ -122,6 +122,7 @@ version = "0.1.0"
 dependencies = [
  "gwu-complex-fields",
  "gwu-framework",
+ "gwu-protocol",
  "gwu-roomserver",
  "gwu-wasm-host",
  "serde",

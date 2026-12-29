@@ -71,6 +71,8 @@ struct Module {
     format: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     implicit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_map: Option<String>,
     source: Source,
 }
 
@@ -149,6 +151,11 @@ impl Module {
             && (role != Role::Parser || !pack::word(s))
         {
             return Err("隐式运算声明无效".into());
+        }
+        if let Some(format) = &self.source_map
+            && (role != Role::Parser || format != "sites/v1")
+        {
+            return Err(format!("不支持原文位置格式「{format}」"));
         }
         let bytes = self.source.load(root, locked, MAX_MODULE)?;
         cache
@@ -234,9 +241,13 @@ pub fn load<C, V>(
                 .bind(&root, locked, role, cache)
                 .map_err(|e| format!("{path}，{e}"))?;
             match role {
-                Role::Parser => {
-                    pipeline::parser(&mut registry, id, guest.clone(), module.implicit.clone())?
-                }
+                Role::Parser => pipeline::parser(
+                    &mut registry,
+                    id,
+                    guest.clone(),
+                    module.implicit.clone(),
+                    module.source_map.is_some(),
+                )?,
                 Role::Evaluator => {
                     // 显式 packs: [] 也必须确认动态入口理解这套求值协议。
                     pipeline::check_pack(&guest, &[]).map_err(|e| format!("{path}，{e}"))?;

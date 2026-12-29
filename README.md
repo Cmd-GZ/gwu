@@ -11,7 +11,7 @@ Graphwar Universe (GWU) 是一个以数学函数弹道对战游戏 [Graphwar](ht
 
 [开发路线](docs/roadmap.md)的五个原型阶段已在本地跑通。现在可以在暗色图形客户端里输入公式、预览轨迹、发射和重播，也可以用[文本客户端](#本地双房间)检查完整点列。练习场提供圆形障碍与目标，A、B 两间实验房提供普通实函数、复数位移场和复数速度场。当前只支持单个本地玩家，尚未实现联机、完整对局或旧版本兼容。
 
-当前在验证[跨语言模块的 Wasm 交付边界](docs/decisions/0006-wasm-modules.md)。[可换词表的实数实验](experiments/wasm-expressions/README.md)用 Rust 装配房间、Haskell 解析表达式、C 求值。只改函数包里的记法，同一个 `parser.wasm` 就能把 `2^3^2` 分别解析为值为 512 和 64 的两种分组，还能识别自定义中缀运算和三元函数。图形端及 A、B、练习场仍使用原生模块，运行它们无需安装 Haskell 工具链。
+当前在验证[跨语言模块的 Wasm 交付边界](docs/decisions/0006-wasm-modules.md)。[可换词表的实数实验](experiments/wasm-expressions/README.md)用 Rust 装配房间、Haskell 解析表达式、C 求值。只改函数包里的记法，同一个 `parser.wasm` 就能把 `2^3^2` 分组为 `2^(3^2)` 或 `(2^3)^2`，分别得到 512 和 64，还能识别自定义中缀运算和三元函数。图形端及 A、B、练习场仍使用原生模块，运行它们无需安装 Haskell 工具链。
 
 ![练习场中的青色虚线绕过四个圆形障碍，穿过右上方红色目标](docs/experiments/practice.png)
 

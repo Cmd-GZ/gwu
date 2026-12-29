@@ -5,13 +5,16 @@ use std::fmt::Write;
 use gwu_framework::{Associativity, Fixity, Function, Grammar, Implementation, ParserTable};
 use gwu_wasm_host::Guest;
 
-use crate::{Answer, Modules, Point, pack};
+use crate::{Answer, Modules, Point, Site, pack, sites};
 
 const BUFFER: usize = 32 * 1024;
 const MAX_SOURCE: usize = 256;
 const MAX_SPELLINGS: usize = 96;
 
-struct Postfix(String);
+struct Postfix {
+    code: String,
+    sites: Option<Vec<Site>>,
+}
 
 fn grammar(table: ParserTable<'_>, implicit: Option<&str>) -> Result<String, String> {
     if table.active.len() + table.reserved.len() > MAX_SPELLINGS {
@@ -67,19 +70,28 @@ pub fn parser<C, V>(
     id: &str,
     guest: Guest,
     implicit: Option<String>,
+    with_sites: bool,
 ) -> Result<(), String> {
     let syntax = Grammar {
         symbols: vec![],
         valid_function_name: pack::word,
     };
     modules.register_declared_parser(id, syntax, move |table| {
+        let active = with_sites.then(|| table.active.to_vec());
         let prefix = grammar(table, implicit.as_deref())?;
+        let implicit = implicit.clone();
         let guest = guest.clone();
+        // 两种握手都会用同一份 grammar/v1 输入校验声明，只做一次。
+        let (option, expected) = if with_sites {
+            (2, "sites/v1")
+        } else {
+            (0, "grammar/v1")
+        };
         let reply = guest
-            .call_with_capacity(&prefix, 0, BUFFER)
-            .map_err(|e| e.to_string())?;
-        if reply != "grammar/v1" {
-            return Err("解析模块不支持 grammar/v1".into());
+            .call_with_capacity(&prefix, option, BUFFER)
+            .map_err(|e| format!("{expected}，{e}"))?;
+        if reply != expected {
+            return Err(format!("解析模块不支持 {expected}"));
         }
         Ok(move |text: &str| {
             if text.len() > MAX_SOURCE {
@@ -93,10 +105,21 @@ pub fn parser<C, V>(
                 ));
             }
             let request = format!("{prefix}{text}");
-            guest
-                .call_with_capacity(&request, 1, BUFFER)
-                .map(Postfix)
-                .map_err(|e| e.to_string())
+            if let Some(active) = &active {
+                let reply = guest
+                    .call_bytes(request.as_bytes(), 3, 64 * 1024)
+                    .map_err(|e| e.to_string())?;
+                let (code, sites) = sites::decode(&reply, text, active, implicit.as_deref())?;
+                Ok(Postfix {
+                    code,
+                    sites: Some(sites),
+                })
+            } else {
+                let code = guest
+                    .call_with_capacity(&request, 1, BUFFER)
+                    .map_err(|e| e.to_string())?;
+                Ok(Postfix { code, sites: None })
+            }
         })
     })
 }
@@ -168,11 +191,23 @@ pub fn evaluator<C, V>(
     id: &str,
     run: impl Fn(&C, &str) -> Result<V, String> + 'static,
 ) -> Result<(), String> {
-    modules.register_function_evaluator(id, move |context, Postfix(postfix), functions| {
-        let program = link(&postfix, functions)?;
-        let value = run(context, &program)?;
-        Ok(Answer { postfix, value })
-    })
+    modules.register_function_evaluator(
+        id,
+        move |context,
+              Postfix {
+                  code: postfix,
+                  sites,
+              },
+              functions| {
+            let program = link(&postfix, functions)?;
+            let value = run(context, &program)?;
+            Ok(Answer {
+                postfix,
+                sites,
+                value,
+            })
+        },
+    )
 }
 
 pub fn scalar(modules: &mut Modules<Point, f64>, id: &str, guest: Guest) -> Result<(), String> {

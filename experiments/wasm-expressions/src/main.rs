@@ -11,7 +11,7 @@ use gwu_wasm_host::Cache;
 
 const HELP: &str = "gwu-wasm-expressions [--root 目录] [--lock 新文件 | --locked 快照]
     [--mode 模式] [--point x y] [--disable 函数ID] [--hide 记法] [--hide-form 位置 记法]
-    [--list] [--] [表达式]
+    [--list] [--sites] [--] [表达式]
 默认在 normal 模式的 (2,3) 处计算 2^3^2。位置可选 atom、call、prefix、infix、postfix、circumfix。";
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -19,6 +19,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut save = None;
     let mut lock = None;
     let mut list = false;
+    let mut sites = false;
     let mut rule = ModeRules::new("normal");
     let mut point = Point { x: 2., y: 3. };
     let mut expression = None;
@@ -47,6 +48,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 rule.disabled_forms.push((value()?, position));
             }
             "--list" => list = true,
+            "--sites" => sites = true,
             "--point" => {
                 point = Point {
                     x: value()?.parse()?,
@@ -105,8 +107,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let source = expression.as_deref().unwrap_or("2^3^2");
     let start = Instant::now();
     let result = room.submit(&mode, source)?.result;
+    let elapsed = start.elapsed();
     println!("{source} → {} = {}", result.postfix, result.value);
-    eprintln!("单次提交 {:?}", start.elapsed());
+    if sites {
+        let records = result
+            .sites
+            .ok_or("当前清单未启用原文位置，请检查解析器的 source_map")?;
+        let chars = source.chars().collect::<Vec<_>>();
+        for site in records {
+            let name = if site.token.is_empty() {
+                "隐式".to_owned()
+            } else {
+                chars[site.token.clone()].iter().collect()
+            };
+            println!(
+                "  {} {:?} {name}  [{}, {})  右端 {}",
+                site.function, site.position, site.token.start, site.token.end, site.scope_end
+            );
+        }
+    }
+    eprintln!("单次提交 {elapsed:?}");
     Ok(())
 }
 

@@ -14,4 +14,5 @@ sha2 = "0.10"
 [dev-dependencies]
 wat = "1"
 gwu-roomserver = { path = "../../crates/roomserver" }
+gwu-protocol = { path = "../../crates/protocol" }
 gwu-complex-fields = { path = "../../crates/complex-fields" }

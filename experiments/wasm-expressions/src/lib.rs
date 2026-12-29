@@ -3,6 +3,9 @@ mod manifest;
 mod pack;
 mod pipeline;
 mod samples;
+mod sites;
+
+pub use sites::Site;
 
 use gwu_framework::{Core, Defaults, Registry, Room, Ruleset};
 use gwu_wasm_host::Cache;
@@ -17,6 +20,8 @@ pub struct Point {
 #[derive(Debug, PartialEq)]
 pub struct Answer<V = f64> {
     pub postfix: String,
+    /// 未选择位置协议时为 None。纯数字即使开启该协议也没有应用记录。
+    pub sites: Option<Vec<Site>>,
     pub value: V,
 }
 

@@ -1,4 +1,4 @@
-module Expression (Expr (..), Token (..), tokenize, parse, postfix) where
+module Expression (Expr (..), Site (..), Token (..), tokenize, parse, postfix) where
 
 import Data.Char (isDigit, isSpace)
 import Data.List (find)
@@ -11,7 +11,13 @@ import Grammar
 data Token = Token
   { begin :: Int, end :: Int, spelling :: String, choices :: [Entry]
   } deriving Show
-data Expr = Number String | Apply Text.Text [Expr] deriving (Show, Eq)
+-- 保存具体记法，供可选的编辑器输出使用。括号可以延长外层作用域，
+-- 但不会改变已完成的内层运算范围。这里统一转为从 0 起算的字符索引。
+data Site = Site Int Int Int deriving (Show, Eq)
+data Expr = Number String | Apply Entry Site [Expr] deriving (Show, Eq)
+
+apply :: Entry -> Token -> Int -> [Expr] -> Expr
+apply e t finish = Apply e (Site (begin t - 1) (end t - 1) (finish - 1))
 
 tokenize :: Grammar -> String -> [Token]
 tokenize grammar = go 1
@@ -51,14 +57,15 @@ tokenize grammar = go 1
       (whole, '.':rest) -> let (part, after) = span isDigit rest in (whole ++ "." ++ part, after)
       pair -> pair
 
-type Parsed = Either String (Expr, [Token])
+-- 第二项是本次消费的最后一个词元的右端，不含随后的空白。
+type Parsed = Either String (Expr, Int, [Token])
 
 problem :: Token -> String -> Either String a
 problem t reason = Left ("第 " ++ show (begin t) ++ " 个字符处" ++ reason)
 
 parse :: Grammar -> String -> Either String Expr
 parse grammar source = do
-  (tree, rest) <- expression 0 (tokenize grammar source)
+  (tree, _, rest) <- expression 0 (tokenize grammar source)
   case rest of
     [Token _ _ "" _] -> Right tree
     t:_ -> problem t ("预期为运算符或表达式结束，遇到「" ++ spelling t ++ "」")
@@ -67,27 +74,28 @@ parse grammar source = do
     -- 优先级爬升。分组与每个调用参数都从 0 重新开始。
     expression :: Int -> [Token] -> Parsed
     expression minimumPower input = do
-      (lhs, rest) <- operand input
-      continue Nothing lhs rest
+      (lhs, edge, rest) <- operand input
+      continue Nothing lhs edge rest
       where
-        continue blocked lhs allTokens@(t:ts) =
+        continue blocked lhs edge allTokens@(t:ts) =
           case [e | e <- choices t, follows (form e)] of
-            [Entry name _ (Postfix p)] | p >= minimumPower ->
-              continue blocked (Apply name [lhs]) ts
-            [op] -> combine op ts
-            [] | startsFactor t, Just op <- implicit grammar -> combine op allTokens
-            _ -> Right (lhs, allTokens)
+            [op@(Entry _ _ (Postfix p))] | p >= minimumPower ->
+              continue blocked (apply op t (end t) [lhs]) (end t) ts
+            [op] -> combine op t ts
+            [] | startsFactor t, Just op <- implicit grammar ->
+              combine op (t {end = begin t}) allTokens
+            _ -> Right (lhs, edge, allTokens)
           where
-            combine (Entry name _ (Infix p assoc)) after
-              | p < minimumPower = Right (lhs, allTokens)
+            combine op@(Entry _ _ (Infix p assoc)) mark after
+              | p < minimumPower = Right (lhs, edge, allTokens)
               | Just p == blocked = problem t "不可连续使用非结合运算符"
               | otherwise = do
                   let next = if assoc == RightAssoc then p else p + 1
                       stop = if assoc == NonAssoc then Just p else Nothing
-                  (rhs, rest) <- expression next after
-                  continue stop (Apply name [lhs, rhs]) rest
-            combine _ _ = Right (lhs, allTokens)
-        continue _ _ [] = Left "缺少输入结束标记"
+                  (rhs, finishAt, rest) <- expression next after
+                  continue stop (apply op mark finishAt [lhs, rhs]) finishAt rest
+            combine _ _ _ = Right (lhs, edge, allTokens)
+        continue _ _ _ [] = Left "缺少输入结束标记"
 
     follows (Infix _ _) = True
     follows (Postfix _) = True
@@ -99,42 +107,42 @@ parse grammar source = do
     operand (t:ts)
       | spelling t == "(" = group ")" ts
       | c:_ <- spelling t, isDigit c || (c == '.' && spelling t /= ".") =
-          Right (Number (spelling t), ts)
+          Right (Number (spelling t), end t, ts)
       | Text.pack (spelling t) `Set.member` blockedCalls grammar, next:_ <- ts, spelling next == "(" =
           problem t "本局未开放此调用记法"
       | Just e <- find ((== Call) . form) (choices t), l:rest <- ts, spelling l == "(" =
-          arguments e [] rest
+          arguments e t [] rest
       | Just e <- find (\entry -> form entry /= Call && not (follows (form entry))) (choices t) =
           case form e of
-            Atom -> Right (Apply (function e) [], ts)
-            Prefix p -> unary e (expression p ts)
-            Circumfix close -> unary e (group close ts)
+            Atom -> Right (apply e t (end t) [], end t, ts)
+            Prefix p -> unary e t (expression p ts)
+            Circumfix close -> unary e t (group close ts)
             _ -> problem t "记法位置错误"
       | any ((== Call) . form) (choices t), next:_ <- ts =
           problem next (spelling t ++ " 后需要左括号 (")
       | otherwise = problem t ("预期为操作数，遇到「" ++ spelling t ++ "」")
 
-    unary e parsed = do
-      (arg, rest) <- parsed
-      Right (Apply (function e) [arg], rest)
+    unary e t parsed = do
+      (arg, edge, rest) <- parsed
+      Right (apply e t edge [arg], edge, rest)
     group close input = do
-      (inner, rest) <- expression 0 input
+      (inner, _, rest) <- expression 0 input
       case rest of
-        t:ts | spelling t == close -> Right (inner, ts)
+        t:ts | spelling t == close -> Right (inner, end t, ts)
         t:_ -> problem t ("缺少右定界符 " ++ close)
         [] -> Left "缺少输入结束标记"
 
-    arguments e [] (t:ts) | spelling t == ")" = finish e t [] ts
-    arguments e acc input = do
-      (arg, rest) <- expression 0 input
+    arguments e name [] (t:ts) | spelling t == ")" = finish e name t [] ts
+    arguments e name acc input = do
+      (arg, _, rest) <- expression 0 input
       case rest of
         t:_ | spelling t == "," && length acc + 1 >= arity e -> badArity e t
-        t:ts | spelling t == "," -> arguments e (arg:acc) ts
-             | spelling t == ")" -> finish e t (arg:acc) ts
+        t:ts | spelling t == "," -> arguments e name (arg:acc) ts
+             | spelling t == ")" -> finish e name t (arg:acc) ts
              | otherwise -> problem t "预期为逗号或右括号 )"
         [] -> Left "缺少输入结束标记"
-    finish e t args rest
-      | length args == arity e = Right (Apply (function e) (reverse args), rest)
+    finish e name t args rest
+      | length args == arity e = Right (apply e name (end t) (reverse args), end t, rest)
       | otherwise = badArity e t
     badArity e t = problem t (Text.unpack (function e) ++ " 需要 " ++ show (arity e) ++ " 个参数")
 
@@ -143,5 +151,5 @@ postfix :: Expr -> Text.Text
 postfix tree = Text.unwords (emit tree [])
   where
     emit (Number n) rest = Text.pack ('#':n) : rest
-    emit (Apply name args) rest =
-      foldr emit ((Text.cons '@' name <> Text.pack ('/':show (length args))) : rest) args
+    emit (Apply e _ args) rest =
+      foldr emit ((Text.cons '@' (function e) <> Text.pack ('/':show (arity e))) : rest) args

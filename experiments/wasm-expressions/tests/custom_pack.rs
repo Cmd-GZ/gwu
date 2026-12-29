@@ -126,12 +126,18 @@ fn check_disabled_double_minus(limited: &Ruleset) -> Result {
     );
     let alias = room.evaluate("studio", "delta(2,4)");
     if limited.modes[0].disabled_functions.is_empty() {
-        assert_eq!(alias?, original);
+        let alias = alias?;
+        assert_eq!(alias.postfix, original.postfix);
+        assert_eq!(alias.value, original.value);
+        assert_ne!(alias.sites, original.sites);
     } else {
         assert!(matches!(alias, Err(SubmitError::Parse(_))));
     }
     let stock = lab.open(&Ruleset::only(&["normal"]), POINT)?;
-    assert_eq!(stock.evaluate("normal", "2--4")?, spaced);
+    let unspaced = stock.evaluate("normal", "2--4")?;
+    assert_eq!(unspaced.postfix, spaced.postfix);
+    assert_eq!(unspaced.value, spaced.value);
+    assert_ne!(unspaced.sites, spaced.sites);
     room.start_round(&full)?;
     assert_eq!(room.evaluate("studio", "2--4")?, original);
     Ok(())
@@ -178,7 +184,10 @@ fn disabled_long_names_are_not_reinterpreted_as_adjacent_atoms() -> Result {
     ));
     let product = room.evaluate("studio", "pi x")?;
     assert_eq!(product.value, std::f64::consts::TAU);
-    assert_eq!(room.evaluate("normal", "pix")?, product);
+    let adjacent = room.evaluate("normal", "pix")?;
+    assert_eq!(adjacent.postfix, product.postfix);
+    assert_eq!(adjacent.value, product.value);
+    assert_ne!(adjacent.sites, product.sites);
     Ok(())
 }
 

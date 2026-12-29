@@ -6,6 +6,7 @@
     {
       "id": "math", "role": "parser", "abi": "buffer/v1",
       "entry": "gwu_parse_postfix_v1", "format": "postfix/v1", "implicit": "*",
+      "source_map": "sites/v1",
       "source": {"file": "target/guests/parser.wasm"}
     },
     {

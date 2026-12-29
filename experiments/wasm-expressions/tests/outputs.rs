@@ -29,6 +29,11 @@ fn parser_cannot_name_implementations_escape_the_rules_or_send_invalid_programs(
     let fixture = Fixture::new();
     let mut core = fixture.read("core.json");
     core["modes"] = json!([core["modes"][0]]);
+    // 这个夹具只实现纯后缀协议，没有原文位置扩展。
+    core["modules"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("source_map");
     fixture.write("core.json", &core);
     let mut cache = Cache::new();
     let mut rules = Ruleset::only(&["normal"]);
@@ -140,4 +145,33 @@ fn an_incomplete_later_batch_does_not_publish_or_consume_an_id() {
     let next = room.submit("normal", "x").unwrap();
     assert_eq!(next.id, 1);
     assert_eq!(next.result.value, vec![Some(0.); 513]);
+}
+
+#[test]
+fn a_postfix_only_parser_can_still_run_unless_the_mode_requires_sites() {
+    let fixture = Fixture::new();
+    let mut cache = Cache::new();
+    let module = guest("gwu_parse_postfix_v1", "grammar/v1", "#2");
+    fs::write(fixture.root.join("target/guests/parser.wasm"), module).unwrap();
+    let mut core = fixture.read("core.json");
+    let point = Point { x: 2., y: 3. };
+    let rules = Ruleset::only(&["normal"]);
+    let requested = Lab::load(&fixture.root, None, &mut cache).unwrap();
+    let error = requested.open(&rules, point).err().unwrap();
+    assert!(error.contains("sites/v1"), "{error}");
+    let parser = core["modules"][0].as_object_mut().unwrap();
+    parser.remove("source_map");
+    fixture.write("core.json", &core);
+    let old = Lab::load(&fixture.root, None, &mut cache).unwrap();
+    let result = old
+        .open(&rules, point)
+        .unwrap()
+        .evaluate("normal", "2")
+        .unwrap();
+    assert_eq!(result.value, 2.);
+    assert_eq!(result.sites, None);
+    core["modules"][0]["source_map"] = json!("sites/v2");
+    fixture.write("core.json", &core);
+    let error = Lab::load(&fixture.root, None, &mut cache).err().unwrap();
+    assert!(error.contains("sites/v2"), "{error}");
 }

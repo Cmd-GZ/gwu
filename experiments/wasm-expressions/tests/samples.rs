@@ -59,6 +59,7 @@ fn batch_preserves_scalar_postfix_values_and_point_order() -> Result {
         assert_eq!(answer.value.len(), points.len());
         for (point, value) in points.into_iter().zip(answer.value) {
             let single = scalar.open(&rules, point)?.evaluate(mode, source)?;
+            assert_eq!(answer.sites, single.sites);
             assert_eq!(answer.postfix, single.postfix, "{source}");
             assert_eq!(value, Some(single.value), "{source} {point:?}");
         }
