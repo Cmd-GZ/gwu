@@ -14,6 +14,32 @@ PUBLIC = ("framework", "protocol", "roomserver")
 WASM = ("wasm-host", "wasm-room")
 
 
+def check_dependencies(metadata, packages):
+    # 同一批包即使互相引用也可能整组编译通过。按清单检查，覆盖别名、可选项和目标平台条件。
+    local = {p["name"]: p for p in metadata["packages"] if p["source"] is None}
+    if set(local) != {"gwu-" + name for name in packages}:
+        raise SystemExit(f"依赖范围发生变化，当前本地包为 {sorted(local)}")
+    allowed = {
+        "gwu-framework": set(),
+        "gwu-protocol": set(),
+        "gwu-roomserver": {"gwu-framework", "gwu-protocol"},
+        "gwu-wasm-host": set(),
+        "gwu-wasm-room": {"gwu-" + name for name in (*PUBLIC, "wasm-host")},
+    }
+    for name, package in local.items():
+        for dep in package["dependencies"]:
+            target = dep["name"]
+            if dep["source"] is not None and not target.startswith("gwu-"):
+                continue
+            # 字节流对照在测试中将 Wasm 与原生组件组合。宿主自身不依赖调度器。
+            if (name, dep["kind"], target) == ("gwu-wasm-host", "dev", "gwu-framework"):
+                continue
+            if target not in allowed[name]:
+                kind = dep["kind"] or "normal"
+                raise SystemExit(f"依赖方向错误 {name} -> {target} ({kind})")
+    print(f"独立构建 {sorted(local)}", flush=True)
+
+
 def copy_packages(tree, parent, packages):
     for name in packages:
         path = Path(parent, name)
@@ -27,12 +53,7 @@ def verify(folder, env, packages, *, release=False):
     metadata = subprocess.check_output(
         cargo("metadata", "--format-version=1"), cwd=folder, env=env
     )
-    local = {
-        item["name"] for item in json.loads(metadata)["packages"] if item["source"] is None
-    }
-    if local != {"gwu-" + name for name in packages}:
-        raise SystemExit(f"依赖范围发生变化，当前本地包为 {sorted(local)}")
-    print(f"独立构建 {sorted(local)}", flush=True)
+    check_dependencies(json.loads(metadata), packages)
     test = ["test", "--all-targets"]
     if release:
         test.append("--release")

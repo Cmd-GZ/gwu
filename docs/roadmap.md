@@ -14,7 +14,7 @@
 
 | 检查重点 | 当前实现与可复核证据 |
 |---|---|
-| 去掉实验目录能否编译 | 根 [Cargo.toml](../Cargo.toml) 只列公共三包。[隔离检查](../tools/check-isolation.py) 在临时目录使用原清单与锁文件重建，包含测试依赖。 |
+| 去掉实验目录能否编译 | 根 [Cargo.toml](../Cargo.toml) 只列公共三包。[隔离检查](../tools/check-isolation.py)在临时目录使用原清单与锁文件重建，同时检查包之间的依赖方向，包含可选、构建和测试依赖。Framework 与协议各自独立，RoomServer 同时使用两者。 |
 | 模块能否跨用途复用 | [装配](../crates/framework/src/registry.rs)只解析模块标识、默认槽位、触发方式、输入输出格式与预览能力。[组合测试](../crates/framework/tests/composition.rs)验证替换默认项、拒绝不兼容的中间格式和后续失败回滚。 |
 | 谁能改变状态 | [房间](../crates/framework/src/room.rs)持有唯一提交序列与时钟。模块返回候选状态。[生命周期测试](../crates/framework/tests/lifecycle.rs)覆盖实例回收、开房失败、预览、规则更新、静默推进和整步回滚。 |
 | 没有玩家输入时会怎样 | [宿主](../crates/roomserver/src/driver.rs)有独立计时循环。[向量测试](../crates/roomserver/tests/vectors.rs)覆盖一次提交后保持连接且无新输入、关闭全部动作、断连后推进、重连及双房间隔离。 |
