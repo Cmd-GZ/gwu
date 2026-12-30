@@ -529,3 +529,146 @@ fn malformed_task_reply_preserves_clock_and_state() -> Result<(), String> {
     assert_eq!(session.room().state(), &json!("初"));
     Ok(())
 }
+
+// 合成父步骤只用来检查宿主对回复形状、调用预算和恢复入口的约束。
+// 真正使用条件分支的跨语言组合在 private_calls.rs 中执行。
+const CALL: &str = r#"{"call":"part","input":1,"context":null}"#;
+const PORT: &str = r#"{"id":"part","input":"other/v1","output":"other/v1"}"#;
+
+fn parent(requires: &str, call: &str, resume: &str) -> Vec<u8> {
+    let description = STEP.replace("room-json", "room-call").replace(
+        r#""preview":true"#,
+        &format!(r#""preview":true,"requires":[{requires}]"#),
+    );
+    wat::parse_str(format!(
+        r#"(module
+        (memory (export "memory") 1)
+        (func (export "_initialize"))
+        (func (export "malloc") (param i32) (result i32) (i32.const 4096))
+        (data (i32.const 0) {description:?})
+        (data (i32.const 1024) {call:?})
+        (data (i32.const 2048) {resume:?})
+        (func $copy (param i32 i32 i32) (result i32)
+            (memory.copy (local.get 0) (local.get 1) (local.get 2)) (local.get 2))
+        (func (export "gwu_describe_v1") (param i32 i32 i32 i32) (result i32)
+            (call $copy (local.get 0) (i32.const 0) (i32.const {})))
+        (func (export "gwu_apply_v1") (param i32 i32 i32 i32) (result i32)
+            (call $copy (local.get 0) (i32.const 1024) (i32.const {})))
+        (func (export "gwu_resume_v1") (param i32 i32 i32 i32) (result i32)
+            (call $copy (local.get 0) (i32.const 2048) (i32.const {}))))"#,
+        description.len(),
+        call.len(),
+        resume.len()
+    ))
+    .unwrap()
+}
+
+fn nested(dir: &Fixture, depth: usize) {
+    let mut core = dir.core();
+    let mut call = json!({"module":"step"});
+    for _ in 1..depth {
+        call = json!({"module":"parent","uses":{"part":call}});
+    }
+    core["actions"][0]["steps"][0] = call;
+    core["tasks"] = json!([]);
+    dir.write("core.json", core.to_string());
+    dir.write(
+        "catalog.json",
+        r#"{"version":1,"modules":[
+        {"id":"step","source":{"file":"step.wasm"}},
+        {"id":"parent","source":{"file":"parent.wasm"}}]}"#,
+    );
+}
+
+#[test]
+fn depth_and_call_budget_apply_to_the_whole_tree() -> Result<(), String> {
+    let dir = Fixture::new();
+    let done = r#"{"payload":"ok"}"#;
+    dir.write("parent.wasm", parent(PORT, CALL, done));
+    let send = || Request::Submit {
+        action: "send".into(),
+        payload: json!(1),
+    };
+    nested(&dir, 8);
+    let mut ok = dir.join()?;
+    assert!(matches!(ok.handle(send())?, Reply::Accepted { id: 1, .. }));
+    assert_eq!(ok.room().state(), &Value::Null);
+    nested(&dir, 9);
+    assert!(dir.join().err().unwrap().contains("深度"));
+    nested(&dir, 3);
+    // 父组件即使在成功写入后反复请求同一个私有接口，也不能无限循环。
+    dir.write("parent.wasm", parent(PORT, CALL, CALL));
+    let mut looped = dir.join()?;
+    assert!(looped.handle(send()).unwrap_err().contains("调用次数"));
+    assert_eq!(*looped.room().state(), json!("初"));
+    let mut core = dir.core();
+    core["actions"][0]["steps"] = json!(vec![json!({"module":"step"}); 257]);
+    dir.write("core.json", core.to_string());
+    assert!(dir.join().err().unwrap().contains("绑定总数"));
+    Ok(())
+}
+
+#[test]
+fn callback_and_final_replies_are_exclusive_and_slots_are_checked() -> Result<(), String> {
+    let dir = Fixture::new();
+    nested(&dir, 2);
+    for (call, resume, why) in [
+        (
+            r#"{"call":"other","input":1,"context":null}"#,
+            NULL_REPLY,
+            "未声明依赖",
+        ),
+        (r#"{"call":"part","input":1}"#, NULL_REPLY, "无效结果"),
+        (
+            r#"{"call":"part","input":1,"context":0,"next":0}"#,
+            NULL_REPLY,
+            "无效结果",
+        ),
+        (
+            CALL,
+            r#"{"call":"part","input":1,"context":0,"payload":null}"#,
+            "无效结果",
+        ),
+        (CALL, "{}", "未返回 payload"),
+    ] {
+        dir.write("parent.wasm", parent(PORT, call, resume));
+        let mut live = dir.join()?;
+        let error = live
+            .handle(Request::Submit {
+                action: "send".into(),
+                payload: json!(1),
+            })
+            .unwrap_err();
+        assert!(error.contains(why), "{error}");
+        assert_eq!(*live.room().state(), json!("初"));
+    }
+    for (declaration, why) in [
+        (format!("{PORT},{PORT}"), "重复"),
+        (String::new(), "缺少依赖"),
+    ] {
+        dir.write("parent.wasm", parent(&declaration, CALL, NULL_REPLY));
+        assert!(dir.join().err().unwrap().contains(why));
+    }
+    dir.write("parent.wasm", parent(PORT, CALL, NULL_REPLY));
+    dir.write(
+        "step.wasm",
+        guest(
+            &STEP.replace("true", "false"),
+            APPLY,
+            NULL_REPLY,
+            NULL_REPLY,
+        ),
+    );
+    assert!(dir.join().err().unwrap().contains("预览"));
+    dir.write("step.wasm", guest(STEP, APPLY, CALL, CALL));
+    let mut live = dir.join()?;
+    assert!(
+        live.handle(Request::Submit {
+            action: "send".into(),
+            payload: json!(1)
+        })
+        .unwrap_err()
+        .contains("不支持子调用")
+    );
+    Ok(())
+}

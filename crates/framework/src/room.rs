@@ -62,6 +62,44 @@ pub struct Room<'a, S, P> {
     last_id: u64,
 }
 
+/// 供可信宿主在最后一步核对权限、投递和规则。只在本次调用内借用房间。
+/// previous 始终指向操作前的状态，即使已经暂存了新规则。
+pub struct Candidate<'r, S, P> {
+    room: &'r Room<'r, S, P>,
+    next: &'r Option<S>,
+    enabled: Option<Vec<bool>>,
+}
+
+impl<S, P> Candidate<'_, S, P> {
+    pub fn previous(&self) -> &S {
+        self.room.state()
+    }
+
+    pub fn state(&self) -> &S {
+        self.next.as_ref().unwrap_or_else(|| self.previous())
+    }
+
+    /// 有候选写入时，即使开放动作没有变化，依赖状态的入口元数据也可能变化。
+    pub fn has_write(&self) -> bool {
+        self.next.is_some()
+    }
+
+    pub fn offers(&self) -> Vec<Offer<P>> {
+        let enabled = self.enabled.as_deref().unwrap_or(&self.room.enabled);
+        self.room.offers_for(self.state(), enabled)
+    }
+
+    pub fn streams(&self) -> impl Iterator<Item = &Stream> {
+        self.room.streams()
+    }
+
+    /// 核对并暂存整份规则。后续 offers() 使用候选状态与候选规则。
+    pub fn set_rules(&mut self, rules: &Ruleset) -> Result<(), String> {
+        self.enabled = Some(rules.resolve(&self.room.indices)?);
+        Ok(())
+    }
+}
+
 impl<'a, S, P> Room<'a, S, P> {
     pub(crate) fn new(
         core: String,
@@ -96,8 +134,22 @@ impl<'a, S, P> Room<'a, S, P> {
     }
 
     pub fn set_rules(&mut self, rules: &Ruleset) -> Result<(), String> {
-        self.enabled = rules.resolve(&self.indices)?;
-        Ok(())
+        self.set_rules_checked(rules, |_| Ok(()))
+    }
+
+    pub fn set_rules_checked<R>(
+        &mut self,
+        rules: &Ruleset,
+        check: impl FnOnce(&Candidate<'_, S, P>) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let no_write = None;
+        let mut candidate = self.candidate(&no_write);
+        candidate.set_rules(rules)?;
+        let result = check(&candidate)?;
+        if let Some(enabled) = candidate.enabled {
+            self.enabled = enabled;
+        }
+        Ok(result)
     }
 
     fn resolve(&self, action: &str) -> Result<&Slot<'a, S, P>, String> {
@@ -109,14 +161,18 @@ impl<'a, S, P> Room<'a, S, P> {
     }
 
     pub fn offers(&self) -> Vec<Offer<P>> {
+        self.offers_for(&self.state, &self.enabled)
+    }
+
+    fn offers_for(&self, state: &S, enabled: &[bool]) -> Vec<Offer<P>> {
         self.slots
             .iter()
-            .zip(&self.enabled)
+            .zip(enabled)
             .filter(|(_, enabled)| **enabled)
             .map(|(slot, _)| Offer {
                 id: slot.action.clone(),
                 interface: slot.interface.clone(),
-                meta: slot.modules[0].metadata(&self.state),
+                meta: slot.modules[0].metadata(state),
             })
             .collect()
     }
@@ -130,31 +186,77 @@ impl<'a, S, P> Room<'a, S, P> {
         !self.jobs.is_empty()
     }
 
+    fn candidate<'r>(&'r self, state: &'r Option<S>) -> Candidate<'r, S, P> {
+        Candidate {
+            room: self,
+            next: state,
+            enabled: None,
+        }
+    }
+
     pub fn preview(&self, action: &str, payload: P) -> Result<P, String> {
+        self.preview_checked(action, |_| Ok(payload), |_, result| Ok(result))
+    }
+
+    /// 确认动作可预览后才交给收包逻辑。无论检查如何结束都丢弃候选值。
+    pub fn preview_checked<R>(
+        &self,
+        action: &str,
+        prepare: impl FnOnce(&S) -> Result<P, String>,
+        check: impl FnOnce(&mut Candidate<'_, S, P>, P) -> Result<R, String>,
+    ) -> Result<R, String> {
         let slot = self.resolve(action)?;
         if !slot.interface.preview {
             return Err(format!("动作「{action}」未开放预览"));
         }
-        Ok(slot.run(&self.state, payload)?.payload)
+        let change = slot.run(&self.state, prepare(&self.state)?)?;
+        check(&mut self.candidate(&change.next), change.payload)
     }
 
     pub fn submit(&mut self, action: &str, payload: P) -> Result<Receipt<P>, String> {
+        self.submit_checked(action, |_| Ok(payload), |_, receipt| Ok(receipt))
+    }
+
+    /// 确认动作已开放后，prepare 才能解释输入。check 只能准备输出。
+    /// 返回成功后统一提交，调用方拿到结果后才实际投递。
+    pub fn submit_checked<R>(
+        &mut self,
+        action: &str,
+        prepare: impl FnOnce(&S) -> Result<P, String>,
+        check: impl FnOnce(&mut Candidate<'_, S, P>, Receipt<P>) -> Result<R, String>,
+    ) -> Result<R, String> {
         let slot = self.resolve(action)?;
         let id = self.last_id.checked_add(1).ok_or("房间操作编号已耗尽")?;
-        let change = slot.run(&self.state, payload)?;
+        let change = slot.run(&self.state, prepare(&self.state)?)?;
+        let mut candidate = self.candidate(&change.next);
+        let result = check(
+            &mut candidate,
+            Receipt {
+                id,
+                result: change.payload,
+            },
+        )?;
+        if let Some(enabled) = candidate.enabled {
+            self.enabled = enabled;
+        }
         if let Some(next) = change.next {
             self.state = next;
         }
         self.last_id = id;
-        Ok(Receipt {
-            id,
-            result: change.payload,
-        })
+        Ok(result)
     }
 
     /// 即使没有任何公开动作，宿主也可继续推进。任务按 Core 声明顺序读取
     /// 本步前面产生的状态。整步失败时，状态、时钟与对外事件都不变。
     pub fn tick(&mut self) -> Result<Vec<Event<P>>, String> {
+        self.tick_checked(|_, events| Ok(events))
+    }
+
+    /// 校验整拍事件后才提交时钟和状态。没有对外事件的拍次也参与校验。
+    pub fn tick_checked<R>(
+        &mut self,
+        check: impl FnOnce(&Candidate<'_, S, P>, Vec<Event<P>>) -> Result<R, String>,
+    ) -> Result<R, String> {
         let tick = self.clock.checked_add(1).ok_or("房间时钟已耗尽")?;
         let mut step = Change::reply(None);
         let mut events = Vec::new();
@@ -170,10 +272,11 @@ impl<'a, S, P> Room<'a, S, P> {
                 });
             }
         }
+        let result = check(&self.candidate(&step.next), events)?;
         if let Some(state) = step.next {
             self.state = state;
         }
         self.clock = tick;
-        Ok(events)
+        Ok(result)
     }
 }

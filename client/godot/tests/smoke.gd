@@ -306,6 +306,8 @@ func _external_pack() -> void:
 
 
 func _action_formats() -> void:
+	# 从真实绘图会话切换到独立的协议样例。新会话才能重新从提交 1 开始。
+	ui.link.close()
 	# 即使有熟悉的名称或可绘图的元数据，也必须同时匹配两种格式。
 	var meta := {"title": "测试", "symbols": []}
 	var actions := [

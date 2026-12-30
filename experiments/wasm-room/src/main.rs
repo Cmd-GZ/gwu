@@ -15,7 +15,7 @@ use gwu_roomserver::Incoming;
 use gwu_wasm_host::Cache;
 use gwu_wasm_room::Bundle;
 
-const USAGE: &str = "用法为 gwu-wasm-room [--locked 文件] (check 目录 | lock 目录 | stdio 目录 房间名 [每拍毫秒数])";
+const USAGE: &str = "用法为 gwu-wasm-room [--locked 文件] (check 目录 | lock 目录 | export 目录 新目录 | stdio 目录 房间名 [每拍毫秒数])";
 
 fn serve(bundle: &Bundle, room: &OsStr, interval: Option<&OsStr>) -> Result<(), String> {
     let mut session = bundle.open(room.to_str().ok_or("房间名需要 UTF-8")?)?;
@@ -82,6 +82,14 @@ fn run() -> Result<(), String> {
             ))?;
         }
         (Some("lock"), []) => output(load()?.snapshot())?,
+        (Some("export"), [destination]) => {
+            let target = Path::new(destination);
+            load()?.export(Path::new(root), target, &mut cache)?;
+            output(&format!(
+                "已复核离线装配 {}",
+                target.join("room.lock.json").display()
+            ))?;
+        }
         (Some("stdio"), [name]) => serve(&load()?, name, None)?,
         (Some("stdio"), [name, period]) => serve(&load()?, name, Some(period))?,
         _ => return Err(USAGE.into()),

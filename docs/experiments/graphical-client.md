@@ -37,4 +37,5 @@ python3 client/run.py --test-render
 - `--build-only`：仅编译本机桥接库并导入工程资源，随后可在 Godot 编辑器中直接打开 [project.godot](../../client/godot/project.godot)。
 - **无窗口集成测试（[smoke.gd](../../client/godot/tests/smoke.gd)）**：加载正式场景与桥接库，验证空白启动、预览、错误恢复、模式切换、曲线重播与外部函数包加载（不覆盖像素级渲染或真机输入法）。
 - **窗口渲染测试（[render.gd](../../client/godot/tests/render.gd)）**：读取帧缓冲区校验边界投影、虚线预览与断点渲染（边界与分段数据由测试用例注入）。在无桌面环境的 Linux 下可执行：`LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1920x1200x24' python3 client/run.py --test-render`。
-- **独立连接测试（[room_link.gd](../../client/godot/tests/room_link.gd)）**：通过 `python3 tools/check-isolation.py --godot` 运行（另需 [Wasm 房间工具链](../../experiments/wasm-room/README.md)）。该测试在临时房间副本中保留定时任务并追加 [多字段动作](../../experiments/wasm-room/tests/point.json)，由不含绘图代码与桥接库的独立 Godot 项目经非阻塞管道接入真实 `stdio` 子进程，验证向量、命令文本与按 `meta.fields` 组装的对象共用 `send_action`，并按真实消息序核对预览、拒绝、提交、空闲及排队期间的主动更新与参数快照；清单刷新、同拍多流更新与无效事件则辅以模拟消息验证。该测试不创建可见 UI 控件，正式绘图界面仍走异步本地桥接。
+- 运行 `python3 tools/check-isolation.py --godot` 需安装 [Wasm 房间工具链](../../experiments/wasm-room/README.md)。[管道连接测试](../../client/godot/tests/room_link.gd) 在无界面临时项目中用非阻塞管道连接 `stdio`，核对多字段输入、参数快照、预览、拒绝、提交以及空闲与排队期间的主动更新。另用构造消息覆盖无效编号、重复声明和同拍多条流。
+- 同一命令还执行[双连接测试](../../client/godot/tests/shared_link.gd)。一个 Godot 进程通过两个本地 TCP 连接加入同一实例。两位玩家分别观察权限拒绝、私有回执、通知与规则刷新。换掉命令实现后重跑同一脚本。两项检查均不包含绘图控件或 GDExtension，正式绘图界面仍走异步本地桥接。

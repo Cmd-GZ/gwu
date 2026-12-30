@@ -333,3 +333,69 @@ fn task_only_room_advances_silently_until_the_scheduled_event() {
     assert!(room.tick().unwrap().is_empty());
     assert_eq!((*room.state(), room.clock()), (14, 4));
 }
+
+#[test]
+fn final_checks_see_the_candidate_but_cannot_partially_publish_it() -> Result<(), String> {
+    let mut room = digits(8);
+    let original = room.offers();
+    let rules = Ruleset::only(&["limited"]);
+    let inspect = |next: &mut gwu_framework::Candidate<u8, u8>, result| {
+        assert_eq!((*next.previous(), *next.state(), result), (8, 4, 4));
+        next.set_rules(&rules)?;
+        let offers = next.offers();
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].id, "limited");
+        Ok(offers)
+    };
+    let input = |s: &u8| {
+        assert_eq!(*s, 8);
+        Ok(4)
+    };
+    let preview = room.preview_checked("open", input, inspect)?;
+    assert_eq!(room.offers(), original);
+    let refused: Result<(), String> = room.set_rules_checked(&rules, |next| {
+        assert_eq!(next.offers(), preview);
+        Err("refresh rejected".into())
+    });
+    assert_eq!(refused.unwrap_err(), "refresh rejected");
+    assert_eq!(room.offers(), original);
+    let refused: Result<(), String> = room.submit_checked("open", input, |next, r| {
+        assert_eq!(r.id, 1);
+        inspect(next, r.result)?;
+        Err("output rejected".into())
+    });
+    assert_eq!(refused.unwrap_err(), "output rejected");
+    assert_eq!(*room.state(), 8);
+    assert_eq!(room.offers(), original);
+    assert!(
+        room.submit_checked("open", input, |next, _| next
+            .set_rules(&Ruleset::only(&["limited", "unknown"])))
+            .is_err()
+    );
+    let accepted = room.submit_checked("open", input, |next, r| {
+        assert_eq!(r.id, 1);
+        inspect(next, r.result)
+    })?;
+    assert_eq!(accepted, preview);
+    assert_eq!(*room.state(), 4);
+    assert_eq!(room.offers(), accepted);
+    let closed = |_: &u8| panic!("未开放的动作不能到达收包逻辑");
+    assert!(
+        room.preview_checked("limited", closed, |_, _| Ok(()))
+            .is_err()
+    );
+    assert!(room.submit_checked("open", closed, |_, _| Ok(())).is_err());
+    assert!(room.submit("open", 1).is_err());
+    assert_eq!(room.submit("limited", 4)?.id, 2);
+    let failed: Result<(), String> = room.tick_checked(|next, events| {
+        assert!(next.has_write());
+        assert_eq!((*next.previous(), *next.state()), (0, 12));
+        assert_eq!(events.len(), 3);
+        Err("cannot publish tick".into())
+    });
+    assert!(failed.is_err());
+    assert_eq!((room.clock(), *room.state()), (0, 0));
+    assert_eq!(room.tick()?[0].tick, 1);
+    assert_eq!(*room.state(), 12);
+    Ok(())
+}

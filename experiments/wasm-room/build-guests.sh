@@ -13,6 +13,8 @@ build_vector() {
 }
 
 build_vector set gwu_apply_v1 -DGWU_SET
+build_vector advance gwu_apply_v1 -DGWU_SHIFT=1
+build_vector retreat gwu_apply_v1 -DGWU_SHIFT=-1
 build_vector rotate gwu_tick_v1
 build_vector reverse gwu_tick_v1 -DGWU_REVERSE
 
@@ -20,8 +22,9 @@ build_step() {
     wasm32-wasi-ghc -O1 -Wall -iguests -i../wasm-host/haskell -outputdir "$out/hs" \
         -no-hs-main -optl-mexec-model=reactor \
         -optl-Wl,--export=malloc,--export=gwu_describe_v1,--export=gwu_apply_v1,--strip-all \
-        "guests/$1.hs" ../wasm-host/haskell/start.c -o "$out/$2.wasm"
+        "${@:3}" "guests/$1.hs" ../wasm-host/haskell/start.c -o "$out/$2.wasm"
 }
 
 build_step Swap swap
 build_step Point point
+build_step Shift shift -optl-Wl,--export=gwu_resume_v1

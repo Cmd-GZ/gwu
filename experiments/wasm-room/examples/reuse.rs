@@ -10,10 +10,12 @@ use serde_json::json;
 
 #[path = "../support/demo.rs"]
 mod demo;
+#[path = "../support/shift.rs"]
+mod shift;
 use demo::{Directory, ROOT};
 
 const N: usize = 11;
-const LABELS: [&str; 10] = [
+const LABELS: [&str; 16] = [
     "冷装配并开房",
     "同代码重新装配并开房",
     "复用绑定直接开房",
@@ -24,14 +26,27 @@ const LABELS: [&str; 10] = [
     "推进一拍（C）",
     "回收旧任务",
     "回收余下代码",
+    "冷装配带私有依赖的房间",
+    "从导出目录冷装配同一房间",
+    "复用私有绑定直接开房",
+    "平移两轴均为零（1 次客体调用）",
+    "平移一轴（3 次客体调用）",
+    "平移两轴（5 次客体调用）",
 ];
 
 fn main() -> Result<(), String> {
     let original = Path::new(ROOT);
     let other = Directory::copy();
     let mut catalog = other.read("catalog.json");
-    catalog["defaults"][0]["module"] = json!("back");
+    demo::select_default(&mut catalog, "motion", "back");
     other.write("catalog.json", &catalog);
+
+    let branch = shift::sample();
+    let portable = branch.0.join("portable");
+    let lock = portable.join("room.lock.json");
+    let mut setup = Cache::new();
+    Bundle::load(&branch.0, None, &mut setup)?.export(&branch.0, &portable, &mut setup)?;
+    drop(setup);
 
     let mut times = LABELS.map(|_| Vec::with_capacity(N));
     let mut sizes = [(0, 0); LABELS.len()];
@@ -109,6 +124,37 @@ fn main() -> Result<(), String> {
         let start = Instant::now();
         assert_eq!(cache.discard_unused(), 3);
         take(9, start, &cache);
+
+        let start = Instant::now();
+        let branch_bundle = Bundle::load(&branch.0, None, &mut cache)?;
+        let branch_room = branch_bundle.open("branch")?;
+        take(10, start, &cache);
+        let mut offline = Cache::new();
+        let start = Instant::now();
+        let restored = Bundle::load(&portable, Some(&lock), &mut offline)?;
+        let cold_room = restored.open("branch")?;
+        take(11, start, &offline);
+        assert_eq!(branch_room.room().offers(), cold_room.room().offers());
+        assert_eq!(cache.source_bytes(), offline.source_bytes());
+
+        let start = Instant::now();
+        let mut session = restored.open("branch")?;
+        take(12, start, &offline);
+        session.handle(Request::Join {
+            room: "branch".into(),
+        })?;
+        for (index, x, y, expected) in
+            [(13, 0, 0, [0, 0]), (14, 2, 0, [2, 0]), (15, 3, -4, [5, -4])]
+        {
+            let request = Request::Submit {
+                action: "move".into(),
+                payload: json!({"x":x, "y":y}),
+            };
+            let start = Instant::now();
+            let reply = session.handle(request)?;
+            take(index, start, &offline);
+            assert!(matches!(reply,Reply::Accepted{payload,..} if payload==json!(expected)));
+        }
     }
     println!("各阶段各测 {N} 次，报告中位数。每轮从空引擎代码缓存开始。");
     println!("阶段\t中位耗时\t缓存条目\t缓存原始字节");

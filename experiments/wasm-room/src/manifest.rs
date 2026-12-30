@@ -1,5 +1,7 @@
 //! 作者声明动作和任务，部署方给出模块目录与默认选择。锁定后只消费已选文件。
-use std::collections::BTreeMap;
+mod export;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::{
@@ -7,7 +9,7 @@ use crate::{
     state::{Scope, State, encode_state},
 };
 use gwu_framework::{Core, Defaults, Interface, Route, Source};
-use gwu_protocol::{Reply, Request, json};
+use gwu_protocol::{Request, json};
 use gwu_wasm_host::{Cache, MAX_MODULE, artifact};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -58,19 +60,34 @@ enum Task {
     },
 }
 
+// 两层含义不同。uses 的空值不提供子组件，field 的空值只切断状态访问。
 #[derive(Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum Selection {
-    Module {
-        module: String,
-        #[serde(default, skip_serializing_if = "Scope::is_shared")]
-        field: Scope,
-    },
-    Default {
-        default: String,
-        #[serde(default, skip_serializing_if = "Scope::is_shared")]
-        field: Scope,
-    },
+#[serde(deny_unknown_fields)]
+struct Selection {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "named"
+    )]
+    module: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "named"
+    )]
+    default: Option<String>,
+    #[serde(default, skip_serializing_if = "Scope::is_shared")]
+    field: Scope,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    uses: BTreeMap<String, Option<Child>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Child(#[serde(deserialize_with = "json::object")] Selection);
+
+// 允许省略 module 或 default，显式 null 不能代替有效标识。
+fn named<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -106,6 +123,19 @@ struct Snapshot {
     core: Declaration,
     #[serde(deserialize_with = "json::objects")]
     modules: Vec<Package>,
+}
+
+impl Snapshot {
+    fn text(&self) -> Result<String, String> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        if text.len() + 1 > MAX_LOCK {
+            return Err("展开后的锁定清单超过 1 MiB".into());
+        }
+        // 锁文件比作者声明多一层对象。导出前也要通过实际恢复时的嵌套深度限制。
+        json::decode::<Snapshot>(text.as_bytes())
+            .map_err(|e| format!("生成的锁定清单无法读回，{e}"))?;
+        Ok(text)
+    }
 }
 
 fn document<T: DeserializeOwned>(inputs: &mut artifact::Files, name: &str) -> Result<T, String> {
@@ -148,103 +178,156 @@ fn read(inputs: &mut artifact::Files, lock: Option<&Path>) -> Result<(Snapshot, 
     ))
 }
 
-// 同一份文件可以绑定多个字段。模块 ID 用于选文件，内部名称只用于区分装配位置。
-struct Binding {
-    name: String,
-    path: String,
-}
-type Bindings = BTreeMap<String, BTreeMap<Scope, Binding>>;
+// 依赖必须在 Core 内逐层展开。没有按名称追踪的全局依赖边，也没有隐式递归。
+const MAX_DEPTH: usize = 8;
+const MAX_BINDINGS: usize = 256;
 
-fn resolve(
-    spec: &mut Declaration,
-    defaults: &Defaults,
+struct Loader<'a> {
+    inputs: artifact::Files,
+    files: BTreeMap<String, artifact::Source>,
+    selected: BTreeSet<String>,
+    defaults: Defaults,
     locked: bool,
-) -> Result<(Core, Bindings), String> {
-    if spec.version != 1 {
-        return Err("需要第一版 Core 声明".into());
-    }
-    let mut needed = Bindings::new();
-    let mut select = |item: &mut Selection, path: &str| -> Result<String, String> {
-        let (source, mut field) = match item {
-            Selection::Module { module, field } => (Source::Module(module.clone()), field.clone()),
-            Selection::Default { .. } if locked => {
-                return Err(format!("{path} 锁定后仍依赖默认项"));
-            }
-            Selection::Default { default, field } => {
-                (Source::Default(default.clone()), field.clone())
+    cache: &'a mut Cache,
+    state: &'a State,
+    initial: &'a serde_json::Value,
+    count: usize,
+}
+
+impl Loader<'_> {
+    fn bind(
+        &mut self,
+        item: &mut Selection,
+        path: &str,
+        depth: usize,
+    ) -> Result<adapter::Binding, String> {
+        if depth > MAX_DEPTH {
+            return Err(format!("{path} 依赖深度超过 {MAX_DEPTH}"));
+        }
+        self.count += 1;
+        if self.count > MAX_BINDINGS {
+            return Err(format!("{path} 绑定总数超过 {MAX_BINDINGS}"));
+        }
+        let source = match (&item.module, &item.default) {
+            (Some(module), None) => Source::Module(module.clone()),
+            (None, Some(_)) if self.locked => return Err(format!("{path} 锁定后仍依赖默认项")),
+            (None, Some(slot)) => Source::Default(slot.clone()),
+            _ => {
+                return Err(format!(
+                    "{path} 需要在 module 与 default 中指定且仅指定一项"
+                ));
             }
         };
-        if spec.state.is_empty() && field.is_shared() {
-            field = Scope::Stateless;
-        }
         let id = source
-            .resolve(defaults)
-            .map_err(|e| format!("{path} {e}"))?;
-        let binding = needed
-            .entry(id.to_owned())
-            .or_default()
-            .entry(field.clone())
-            .or_insert_with(|| {
-                // 两个标识都可包含括号、引号等字符。分别转义，避免歧义和位置编号。
-                let name = match &field {
-                    Scope::Field(key) => format!("{id:?}，字段 {key:?}"),
-                    Scope::Stateless => format!("{id:?}，无状态"),
-                    Scope::Shared => format!("{id:?}"),
-                };
-                Binding {
-                    name,
-                    path: path.to_owned(),
-                }
-            });
-        *item = Selection::Module {
-            module: id.to_owned(),
-            field,
-        };
-        Ok(binding.name.clone())
-    };
-    let mut routes = Vec::new();
-    for action in &mut spec.actions {
-        let path = format!("Core「{}」动作「{}」", spec.id, action.id);
-        let (first, rest) = action
-            .steps
-            .split_first_mut()
-            .ok_or_else(|| format!("{path} 缺少处理步骤"))?;
-        let interface = Interface {
-            input: action.input.clone(),
-            output: action.output.clone(),
-            preview: action.preview,
-        };
-        let mut route = Route::new(&action.id, select(first, &path)?, interface);
-        for step in rest {
-            route = route.then(select(step, &path)?);
+            .resolve(&self.defaults)
+            .map_err(|e| format!("{path} {e}"))?
+            .to_owned();
+        item.module = Some(id.clone());
+        item.default = None;
+        if self.state.is_empty() && item.field.is_shared() {
+            item.field = Scope::Stateless;
         }
-        routes.push(route);
-    }
-    let mut core = Core::new(&spec.id, routes);
-    for task in &mut spec.tasks {
-        core = match task {
-            Task::Published {
-                stream,
-                source,
-                output,
-            } => {
-                let path = format!("Core「{}」事件流「{}」", spec.id, stream);
-                core.with_task(stream, select(source, &path)?, output)
-            }
-            Task::Internal { source } => {
-                let path = format!("Core「{}」内部定时任务", spec.id);
-                core.with_internal_task(select(source, &path)?)
-            }
+        let name = match &item.field {
+            Scope::Shared => id.clone(),
+            Scope::Stateless => format!("{id:?}，无状态"),
+            Scope::Field(key) => format!("{id:?}，字段 {key:?}"),
         };
+        let context = format!("{path} 模块「{name}」");
+        let required = self
+            .state
+            .format(&item.field)
+            .map_err(|e| format!("{context}，{e}"))?;
+        let mut children = adapter::Children::new();
+        for (slot, child) in &mut item.uses {
+            let binding = child
+                .as_mut()
+                .map(|c| self.bind(&mut c.0, &format!("{context} 依赖「{slot}」"), depth + 1))
+                .transpose()?;
+            children.insert(slot.clone(), binding);
+        }
+        let file = self
+            .files
+            .get_mut(&id)
+            .ok_or_else(|| format!("{context} 不在目录中"))?;
+        self.selected.insert(id);
+        let bytes = self
+            .inputs
+            .load(file, MAX_MODULE)
+            .map_err(|e| format!("{context}，{e}"))?;
+        adapter::bind(
+            self.cache,
+            bytes,
+            &name,
+            required,
+            self.initial,
+            item.field.clone(),
+            children,
+        )
+        .map_err(|e| format!("{context}，{}，{e}", file.file))
     }
-    Ok((core, needed))
+
+    fn assemble(
+        &mut self,
+        actions: &mut [Action],
+        tasks: &mut [Task],
+        id: &str,
+        registry: &mut Modules,
+    ) -> Result<Core, String> {
+        // 同一个实现可以在不同位置拥有不同的私有绑定。只共享编译代码。
+        let mut select = |item: &mut Selection, path: &str| -> Result<String, String> {
+            let binding = self.bind(item, path, 1)?;
+            binding.register(registry, self.count)
+        };
+        let mut routes = Vec::new();
+        for action in actions {
+            let path = format!("Core「{id}」动作「{}」", action.id);
+            let (first, rest) = action
+                .steps
+                .split_first_mut()
+                .ok_or_else(|| format!("{path} 缺少处理步骤"))?;
+            let interface = Interface {
+                input: action.input.clone(),
+                output: action.output.clone(),
+                preview: action.preview,
+            };
+            let mut route = Route::new(
+                &action.id,
+                select(first, &format!("{path} 步骤 1"))?,
+                interface,
+            );
+            for (i, step) in rest.iter_mut().enumerate() {
+                route = route.then(select(step, &format!("{path} 步骤 {}", i + 2))?);
+            }
+            routes.push(route);
+        }
+        let mut core = Core::new(id, routes);
+        for (index, task) in tasks.iter_mut().enumerate() {
+            core = match task {
+                Task::Published {
+                    stream,
+                    source,
+                    output,
+                } => {
+                    let path = format!("Core「{id}」事件流「{stream}」");
+                    core.with_task(stream, select(source, &path)?, output)
+                }
+                Task::Internal { source } => {
+                    let path = format!("Core「{id}」内部定时任务 {}", index + 1);
+                    core.with_internal_task(select(source, &path)?)
+                }
+            };
+        }
+        Ok(core)
+    }
 }
 
 pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Result<Bundle, String> {
     let locked = lock.is_some();
     let mut inputs = artifact::Files::new(root, locked)?;
     let (mut snapshot, defaults) = read(&mut inputs, lock)?;
-    let (core, needed) = resolve(&mut snapshot.core, &defaults, locked)?;
+    if snapshot.core.version != 1 {
+        return Err("需要第一版 Core 声明".into());
+    }
     let initial = snapshot.core.state.initial()?;
     encode_state(&initial)?;
     let mut files = BTreeMap::new();
@@ -254,50 +337,39 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
         }
     }
     let mut registry = Modules::default();
-    for (id, bindings) in needed {
-        let path = &bindings
-            .values()
-            .next()
-            .expect("每个选中的模块至少有一个绑定")
-            .path;
-        let context = format!("{path} 模块「{id}」");
-        let mut source = files
-            .remove(&id)
-            .ok_or_else(|| format!("{context} 不在目录中"))?;
-        let bytes = inputs
-            .load(&mut source, MAX_MODULE)
-            .map_err(|e| format!("{context}，{e}"))?;
-        for (field, binding) in bindings {
-            let error = |e: String| {
-                format!(
-                    "{} 模块「{}」，{}，{e}",
-                    binding.path, binding.name, source.file
-                )
-            };
-            let required = snapshot.core.state.format(&field).map_err(error)?;
-            adapter::register(
-                &mut registry,
-                cache,
-                bytes,
-                &binding.name,
-                required,
-                &initial,
-                field,
-            )
-            .map_err(error)?;
+    let mut loader = Loader {
+        inputs,
+        files,
+        selected: Default::default(),
+        defaults,
+        locked,
+        cache,
+        state: &snapshot.core.state,
+        initial: &initial,
+        count: 0,
+    };
+    let core = loader
+        .assemble(
+            &mut snapshot.core.actions,
+            &mut snapshot.core.tasks,
+            &snapshot.core.id,
+            &mut registry,
+        )
+        .map_err(|e| {
+            if locked {
+                format!("锁定清单，{e}")
+            } else {
+                format!("core.json，{e}")
+            }
+        })?;
+    for (id, source) in loader.files {
+        if loader.selected.contains(&id) {
+            snapshot.modules.push(Package { id, source });
+        } else if locked {
+            return Err("锁定清单含未使用的模块".into());
         }
-        snapshot.modules.push(Package { id, source });
     }
-    if locked && !files.is_empty() {
-        return Err("锁定清单含未使用的模块".into());
-    }
-    let text = serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())?;
-    if text.len() + 1 > MAX_LOCK {
-        return Err("展开后的锁定清单超过 1 MiB".into());
-    }
-    // 锁文件比作者声明多一层对象。导出前也要通过实际恢复时的嵌套深度限制。
-    json::decode::<Snapshot>(text.as_bytes())
-        .map_err(|e| format!("生成的锁定清单无法读回，{e}"))?;
+    let text = snapshot.text()?;
     let bundle = Bundle {
         registry,
         core,
@@ -307,8 +379,9 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
     // 校验整条链，并让客户端的实际解码器读取最终清单。入口元数据被包装进
     // joined.actions 后比在模块描述中更深，单独解码描述并不足够。
     let name = snapshot.core.id;
-    let joined = bundle.open(&name)?.handle(Request::Join { room: name })?;
-    let bytes = serde_json::to_vec(&joined).map_err(|e| e.to_string())?;
-    json::decode::<Reply>(&bytes).map_err(|e| format!("无法读回入房清单，{e}"))?;
+    bundle
+        .open(&name)?
+        .handle(Request::Join { room: name })
+        .map_err(|e| format!("无法读回入房清单，{e}"))?;
     Ok(bundle)
 }

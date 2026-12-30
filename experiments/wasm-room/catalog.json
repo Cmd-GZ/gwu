@@ -1,11 +1,17 @@
 {
   "version": 1,
-  "defaults": [{ "slot": "motion", "module": "turn" }],
+  "defaults": [
+    { "slot": "motion", "module": "turn" },
+    { "slot": "vertical", "module": "advance" }
+  ],
   "modules": [
     { "id": "store", "source": { "file": "target/guests/set.wasm" } },
     { "id": "turn", "source": { "file": "target/guests/rotate.wasm" } },
     { "id": "back", "source": { "file": "target/guests/reverse.wasm" } },
     { "id": "command", "source": { "file": "target/guests/swap.wasm" } },
-    { "id": "point", "source": { "file": "target/guests/point.wasm" } }
+    { "id": "point", "source": { "file": "target/guests/point.wasm" } },
+    { "id": "shift", "source": { "file": "target/guests/shift.wasm" } },
+    { "id": "advance", "source": { "file": "target/guests/advance.wasm" } },
+    { "id": "retreat", "source": { "file": "target/guests/retreat.wasm" } }
   ]
 }

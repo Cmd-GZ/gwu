@@ -82,8 +82,19 @@ fn rebinding_cached_code_keeps_each_dynamic_entry() -> Result<()> {
     ))?;
     let mut cache = Cache::new();
     let echo = cache.bind(&bytes, ENTRY)?;
-    for name in ["missing", "bad_v1", "memory"] {
-        assert!(cache.bind(&bytes, name).is_err(), "{name}");
+    for (name, detail) in [
+        ("missing", "缺少入口"),
+        ("bad_v1", "签名不匹配，实际为 (i32, i32, i32, i32) -> i64"),
+        ("memory", "类型为线性内存"),
+    ] {
+        let error = cache
+            .bind(&bytes, name)
+            .err()
+            .expect("错误入口应被拒绝")
+            .to_string();
+        for part in [name, detail, "期望 (i32, i32, i32, i32) -> i32"] {
+            assert!(error.contains(part), "{error}");
+        }
     }
     let entry = String::from("other_v1");
     let other = cache.bind(&bytes, &entry)?;
@@ -103,9 +114,6 @@ fn invalid_modules_fail_before_registration() -> Result<()> {
     assert!(cache.bind(&vec![0; MAX_MODULE + 1], ENTRY).is_err());
     let valid = sample("", "i32.const 1");
     for bad in [
-        valid.replace("i32 i32 i32 i32", "i32 i32"),
-        valid.replace("malloc", "no_allocator"),
-        valid.replace(r#""_initialize"))"#, r#""_initialize") unreachable)"#),
         valid.replace(r#""memory") 1"#, r#""memory") 513"#),
         sample(r#"(import "host" "open" (func))"#, "i32.const 1"),
         sample("(func $start) (start $start)", "i32.const 1"),
@@ -113,6 +121,56 @@ fn invalid_modules_fail_before_registration() -> Result<()> {
         assert!(cache.bind(&wat::parse_str(&bad)?, ENTRY).is_err(), "{bad}");
     }
     assert_eq!(cache.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn export_diagnostics_identify_the_failing_binding() -> Result<()> {
+    let mut cache = Cache::new();
+    let valid = sample("", "i32.const 1");
+    let init = r#""_initialize"))"#;
+    for (old, new, detail) in [
+        (
+            "i32 i32 i32 i32",
+            "i32 i32",
+            "sample_v1 签名不匹配，实际为 (i32, i32) -> i32",
+        ),
+        (
+            "malloc",
+            "no_allocator",
+            "缺少入口 malloc，期望 (i32) -> i32",
+        ),
+        (
+            "(param i32)",
+            "(param i64)",
+            "malloc 签名不匹配，实际为 (i64) -> i32",
+        ),
+        ("_initialize", "init", "缺少入口 _initialize，期望 () -> ()"),
+        (
+            init,
+            r#""_initialize") (param i32))"#,
+            "_initialize 签名不匹配，实际为 (i32) -> ()",
+        ),
+        (
+            init,
+            r#""_initialize") unreachable)"#,
+            "调用 _initialize 失败",
+        ),
+        (r#""memory""#, r#""hidden""#, "缺少 memory"),
+        (
+            r#"(memory (export "memory") 1)"#,
+            r#"(func (export "memory"))"#,
+            "memory 需要线性内存类型",
+        ),
+    ] {
+        let bytes = wat::parse_str(valid.replace(old, new))?;
+        let error = cache.bind(&bytes, ENTRY).err().expect("错误导出应被拒绝");
+        assert!(error.to_string().contains(detail), "{error}");
+    }
+    assert!(cache.is_empty());
+    let trap = wat::parse_str(valid.replace("i32.const 16", "unreachable"))?;
+    let error = cache.bind(&trap, ENTRY)?.call("", 0).unwrap_err();
+    assert!(error.to_string().contains("调用 malloc"), "{error}");
     Ok(())
 }
 

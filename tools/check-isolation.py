@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -88,6 +89,13 @@ def with_wasm(tree, env):
         raise SystemExit(f"独立构建意外改变了锁定依赖 {extra}")
     subprocess.run(["./build-guests.sh"], cwd=room, env=env, check=True)
     verify(room, env, PUBLIC + WASM, release=True)
+    # 组件作者只有独立 C 文件、可执行宿主与示例包。替换前后复用同一宿主。
+    subprocess.run(
+        [sys.executable, "standalone/verify.py", tree / "target/release/gwu-wasm-room", room,
+         "--output", room / "standalone.wasm"],
+        cwd=room, env={**env, "WASM_CLANG": env.get("WASM_CLANG", "wasm32-wasi-clang")},
+        check=True, timeout=90,
+    )
 
 
 def with_godot(tree, env):
@@ -95,28 +103,51 @@ def with_godot(tree, env):
     if not godot:
         raise SystemExit("找不到 Godot，请设置 GODOT")
     room = tree / "experiments/wasm-room"
-    # 两个动作接收完全相同的参数，仅第二个写入状态。房间原有定时任务继续运行。
+    # 三个动作的参数相同，分别作转换、覆盖和相对平移。原有定时任务继续运行。
     core = room / "core.json"
     config = json.loads(core.read_text(encoding="utf-8"))
     place = json.loads((room / "tests/point.json").read_text(encoding="utf-8"))
     convert = {**place, "id": "convert", "steps": place["steps"][:1]}
-    config["actions"].extend([convert, place])
+    shift = json.loads((room / "tests/shift.json").read_text(encoding="utf-8"))
+    config["actions"].extend([convert, place, shift])
     core.write_text(json.dumps(config), encoding="utf-8")
     project = tree / "link"
     project.mkdir()
     (project / "project.godot").write_text("config_version=5\n", encoding="utf-8")
-    for name in ("local_link.gd", "tests/room_link.gd"):
+    for name in ("local_link.gd", "tests/room_link.gd", "tests/shared_link.gd"):
         shutil.copy2(ROOT / "client/godot" / name, project)
-    binary = tree / "target/release/gwu-wasm-room"
-    result = subprocess.run(
-        [godot, "--headless", "--path", project, "--script", "res://room_link.gd",
-         "--", binary, room],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+    # 测试项目的日志、导入缓存和用户配置全部随隔离目录移除。
+    godot_env = {**env, "HOME": str(tree)}
+    for key in ("DATA", "CONFIG", "CACHE"):
+        godot_env[f"XDG_{key}_HOME"] = str(tree / key.lower())
+    def check(script, binary, marker):
+        result = subprocess.run(
+            [godot, "--headless", "--path", project, "--script", "res://" + script,
+             "--", tree / "target/release" / binary, room],
+            env=godot_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+        )
+        output = result.stdout.decode("utf-8", errors="replace")
+        print(output, end="")
+        if result.returncode or "ERROR:" in output or marker not in output:
+            raise SystemExit(f"独立客户端连接未通过 {script}")
+
+    check("room_link.gd", "gwu-wasm-room", "GWU_ROOM_LINK_OK")
+    # 双连接验证使用无定时任务的临时配置，精确核对权限、提交编号、通知和清单刷新。
+    config["tasks"] = []
+    config["actions"] = [a for a in config["actions"] if a["id"] in ("set", "run", "move")]
+    core.write_text(json.dumps(config), encoding="utf-8")
+    subprocess.run(
+        ["cargo", "build", "--locked", "--release", "--example", "pair"],
+        cwd=room, env=env, check=True,
     )
-    output = result.stdout.decode("utf-8", errors="replace")
-    print(output, end="")
-    if result.returncode or "ERROR:" in output or "GWU_ROOM_LINK_OK" not in output:
-        raise SystemExit("独立客户端连接未通过")
+    check("shared_link.gd", "examples/pair", "GWU_SHARED_LINK_OK /swap")
+    # 固定同一份宿主、Core 和客户端，第二次只替换目录里的命令实现。
+    catalog = room / "catalog.json"
+    data = json.loads(catalog.read_text(encoding="utf-8"))
+    command = next(entry for entry in data["modules"] if entry["id"] == "command")
+    command["source"] = {"file": "standalone.wasm"}
+    catalog.write_text(json.dumps(data), encoding="utf-8")
+    check("shared_link.gd", "examples/pair", "GWU_SHARED_LINK_OK /negate")
 
 
 def main():

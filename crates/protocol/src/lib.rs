@@ -81,6 +81,13 @@ pub enum Reply {
         action: String,
         payload: Value,
     },
+    /// 已提交动作的主动通知。与该次提交共用编号，不充当接收者待答请求的回执。
+    Notice {
+        room: String,
+        id: u64,
+        action: String,
+        payload: Value,
+    },
     /// 宿主推进时钟产生的更新，独立于玩家的提交编号。
     Update {
         room: String,
@@ -127,6 +134,12 @@ mod tests {
             action: "move".into(),
             payload: json!({"label": "  ↗\n\tπ ", "position": [f64::MAX, f64::MIN_POSITIVE]}),
         };
+        let notice = Reply::Notice {
+            room: "R".into(),
+            id: u64::MAX,
+            action: "move".into(),
+            payload: Value::Null,
+        };
         let update = Reply::Update {
             room: "R".into(),
             tick: 1,
@@ -136,11 +149,13 @@ mod tests {
         let mut bytes = Vec::new();
         send(&mut bytes, &request).unwrap();
         send(&mut bytes, &accepted).unwrap();
+        send(&mut bytes, &notice).unwrap();
         send(&mut bytes, &update).unwrap();
-        assert_eq!(bytes.iter().filter(|&&b| b == b'\n').count(), 3);
+        assert_eq!(bytes.iter().filter(|&&b| b == b'\n').count(), 4);
         let mut stream = bytes.as_slice();
         assert_eq!(receive(&mut stream).unwrap(), Some(request));
         assert_eq!(receive(&mut stream).unwrap(), Some(accepted));
+        assert_eq!(receive(&mut stream).unwrap(), Some(notice));
         assert_eq!(receive(&mut stream).unwrap(), Some(update));
         assert_eq!(receive::<Reply>(&mut stream).unwrap(), None);
     }

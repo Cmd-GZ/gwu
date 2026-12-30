@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#ifdef GWU_SET
+#if defined(GWU_SET) || defined(GWU_SHIFT)
 #define ENTRY gwu_apply_v1
 static const char description[] =
     "{\"abi\":\"room-json/v1\",\"kind\":\"step\",\"state\":\"vec2i/v1\","
@@ -68,6 +68,14 @@ int ENTRY(char *buf, int len, int capacity, int split) {
 #ifdef GWU_SET
     if (!vector(buf + split, len - split, &x, &y))
         return reply(buf, capacity, "invalid vec2i/v1 input", false);
+#elif defined(GWU_SHIFT)
+    int dx, dy;
+    if (!vector(buf + split, len - split, &dx, &dy))
+        return reply(buf, capacity, "invalid vec2i/v1 input", false);
+    x += GWU_SHIFT * dx;
+    y += GWU_SHIFT * dy;
+    if (x < -1000000 || x > 1000000 || y < -1000000 || y > 1000000)
+        return reply(buf, capacity, "vec2i/v1 result out of range", false);
 #else
     uint64_t tick;
     if (!decimal(buf + split, len - split, &tick) || tick == 0)

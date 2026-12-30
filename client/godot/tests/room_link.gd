@@ -79,6 +79,11 @@ func _check_streams() -> bool:
 		return false
 	for invalid in [
 			join.merged({"room":"elsewhere"}, true), join.merged({"streams":[a,a]}, true),
+			join.merged({"actions":[run, run]}, true), join.merged({"actions":[null]}, true),
+			join.merged({"actions":[run.merged({"id":" "}, true)]}, true),
+			join.merged({"actions":[run.merged({"input":null}, true)]}, true),
+			join.merged({"actions":[run.merged({"output":""}, true)]}, true),
+			join.merged({"actions":[run.merged({"preview":1}, true)]}, true),
 			event.merged({"room":"elsewhere"}, true), event.merged({"stream":"missing"}, true),
 			event.merged({"tick":3, "stream":"b"}, true), event.merged({"tick":4.5}, true),
 			event.merged({"tick":9007199254740992}, true),
@@ -90,6 +95,74 @@ func _check_streams() -> bool:
 		conn._process(0)
 		if seen != [1, "a", "failed"]:
 			push_error("错误事件未被拒绝 " + str(invalid) + " " + str(seen))
+			return false
+	conn.queue_free()
+	return true
+
+
+func _check_notices() -> bool:
+	# 单连接 Wasm 样例没有其他玩家。这里按服务端的投递顺序交错通知、回执和清单。
+	var channel := Scripted.new()
+	var conn := Link.new()
+	root.add_child(conn)
+	var seen := []
+	conn.notified.connect(func(note): seen.append([note.action, note.id, note.payload, conn.pending.size()]))
+	conn.answered.connect(func(_request, reply): seen.append(reply.type))
+	conn.updated.connect(func(event): seen.append(event.tick))
+	conn.failed.connect(func(_reason): seen.append("failed"))
+	var run := {"id":"run", "input":"v1", "output":"v1", "preview":false}
+	var joined := {"type":"joined", "room":"r", "actions":[run], "streams":[{"id":"a", "output":"v1"}]}
+	var refresh := joined.merged({"actions":[run.merged({"id":"other"}, true)]}, true)
+	var hello := [{"type":"rooms", "rooms":["r"]}, joined]
+	var event := {"type":"update", "room":"r", "stream":"a", "tick":7, "payload":null}
+	var notice := {"type":"notice", "room":"r", "id":4, "action":"run", "payload":null}
+	var later := notice.merged({"action":"other", "id":9, "payload":["ok"]}, true)
+	conn.start(channel)
+	channel.incoming = hello.duplicate(true)
+	conn._process(0)
+	conn.send_action("run", {})
+	conn.send_action("run", {})
+	channel.incoming = [
+		event, notice.merged({"type":"accepted"}, true), notice, refresh,
+		{"type":"rejected", "reason":"已关闭"}, later, event.merged({"tick":8}, true),
+	]
+	conn._process(0)
+	var expected := [7.0, "accepted", ["run", 4.0, null, 1], "rejected", ["other", 9.0, ["ok"], 0], 8.0]
+	if seen != expected or not conn.pending.is_empty():
+		push_error("通知与回执或时钟互相干扰 " + str(seen))
+		return false
+	# 重连时重新计数，清单刷新时延续编号，只允许刷新后仍开放的动作。
+	for invalid in [
+			later.merged({"id":4}, true), later.merged({"id":3}, true),
+			later.merged({"id":0}, true), later.merged({"id":"9"}, true),
+			later.merged({"id":4.5}, true), later.merged({"id":9007199254740992}, true),
+			later.merged({"room":"elsewhere"}, true), later.merged({"action":"run"}, true),
+			later.merged({"action":"a"}, true), later.merged({"action":null}, true),
+			{"type":"notice", "room":"r", "id":9, "action":"other"},
+	]:
+		seen.clear()
+		conn.start(channel)
+		channel.incoming = hello + [notice, refresh, invalid]
+		conn._process(0)
+		if seen != [["run", 4.0, null, 0], "failed"]:
+			push_error("通知校验错误 " + str(invalid) + " " + str(seen))
+			return false
+	var accepted := notice.merged({"type":"accepted"}, true)
+	for invalid in [
+			[accepted], [notice.merged({"id":3}, true)],
+			[refresh, later.merged({"id":4}, true)],
+			[later.merged({"id":4}, true)],
+	]:
+		seen.clear()
+		conn.start(channel)
+		channel.incoming = hello.duplicate(true)
+		conn._process(0)
+		conn.send_action("run", {})
+		conn.send_action("run", {})
+		channel.incoming = [accepted] + invalid
+		conn._process(0)
+		if seen != ["accepted", "failed"]:
+			push_error("回执与通知的编号冲突未被拒绝 " + str(seen))
 			return false
 	conn.queue_free()
 	return true
@@ -126,6 +199,8 @@ func _answered(request: Dictionary, reply: Dictionary) -> void:
 			expected = [2.0, 3.0]
 		"convert", "place":
 			expected = [0.0, -7.0]
+		"move":
+			expected = [position[0] + request.payload.x, position[1] + request.payload.y]
 		"run":
 			expected = [position[1], position[0]]
 	if reply.payload != expected:
@@ -135,7 +210,7 @@ func _answered(request: Dictionary, reply: Dictionary) -> void:
 
 
 func _run() -> void:
-	if not _check_streams():
+	if not _check_streams() or not _check_notices():
 		quit(1)
 		return
 	var args := OS.get_cmdline_user_args()
@@ -163,10 +238,10 @@ func _run() -> void:
 	link.failed.connect(_fail)
 	link.start(pipe)
 	await link.room_received
-	if formats != {"set":"vec2i/v1", "run":"command/v1", "convert":"point/v1", "place":"point/v1"}:
+	if formats != {"set":"vec2i/v1", "run":"command/v1", "convert":"point/v1", "place":"point/v1", "move":"point/v1"}:
 		_fail("房间缺少输入格式或事件流")
 		return
-	if forms != {"convert":{"x":0, "y":0}, "place":{"x":0, "y":0}}:
+	if forms != {"convert":{"x":0, "y":0}, "place":{"x":0, "y":0}, "move":{"x":0, "y":0}}:
 		_fail("相同格式的动作需要各自的参数")
 		return
 	var point := [2, 3]
@@ -190,6 +265,15 @@ func _run() -> void:
 	link.send_action("place", forms.place)
 	forms.place.y = 80
 	link.send_action("run", "/swap")
+	# 平移使用同一组字段。预览和被拒请求不能改变下一次提交读取的位置。
+	forms.move.x = 3
+	forms.move.y = -4
+	link.send_action("move", forms.move, true)
+	link.send_action("move", {"x":1, "y":1000001})
+	link.send_action("move", forms.move)
+	forms.move.x = 0
+	forms.move.y = 0
+	link.send_action("move", forms.move, true)
 	while not link.pending.is_empty():
 		await process_frame
 	link.close()
@@ -206,6 +290,10 @@ func _run() -> void:
 			["run", "/swap", "preview", null],
 			["place", {"x": 0, "y": -7}, "accepted", 4.0],
 			["run", "/swap", "accepted", 5.0],
+			["move", {"x": 3, "y": -4}, "preview", null],
+			["move", {"x": 1, "y": 1000001}, "rejected", null],
+			["move", {"x": 3, "y": -4}, "accepted", 6.0],
+			["move", {"x": 0, "y": 0}, "preview", null],
 	]:
 		_fail("动作与回复不符 " + str(results))
 		return

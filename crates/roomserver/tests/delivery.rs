@@ -1,265 +1,304 @@
-//! 可信进程内装配。两个独立输入控件共用消息入口，业务组件接触不到连接的写端。
-use std::rc::Rc;
+//! 公告与坐标标记共用一个 Shared。房间维护队伍，宿主只提供可信身份和已加入的成员。
+use std::collections::BTreeMap;
 
-use gwu_framework::{Change, Core, Interface, Module, Registry, Room, Route, Ruleset};
-use gwu_protocol::{Request, decode};
+use gwu_framework::{Change, Core, Interface, Module, Registry, Route, Ruleset};
+use gwu_protocol::{Reply, decode};
+use gwu_roomserver::{Connection, Context, Incoming, Limits, Plan, Routing, Shared};
 use serde_json::{Value, json};
 
-struct Member {
-    team: u8,
-}
-type Peer = Rc<Member>;
-type Delivery = Vec<(Peer, Value)>;
-
-struct Context {
-    actor: Peer,
-    members: Vec<Peer>,
+#[derive(Clone)]
+struct State {
+    teams: BTreeMap<&'static str, u8>,
+    marked: u64,
 }
 
-enum Packet {
-    Input(Context, Value),
-    Announcement(Context, String),
-    Marker(Context, [i32; 2]),
-    Plan(Delivery),
+struct Messages;
+
+impl Routing<State> for Messages {
+    fn receive(&self, ctx: &Context, _: &State, payload: Value) -> Result<Value, String> {
+        Ok(json!({
+            "actor": ctx.actor,
+            "members": ctx.members().collect::<Vec<_>>(),
+            "input": payload,
+        }))
+    }
+
+    fn plan(&self, _: &Context, _: &State, _: &State, result: Value) -> Result<Plan, String> {
+        let (reply, notices) = serde_json::from_value(result).map_err(|e| e.to_string())?;
+        Ok(Plan {
+            notices,
+            ..Plan::reply(reply)
+        })
+    }
 }
 
-// Core 为两个入口各选一个处理器，只有坐标标记改变房间状态。
-struct Notice;
-struct Mark;
+#[derive(Clone, Copy)]
+enum Handler {
+    Announce,
+    Mark,
+}
+
+impl Module<State, Value> for Handler {
+    fn apply(&self, state: &State, mut packet: Value) -> Result<Change<State, Value>, String> {
+        match self {
+            Self::Announce => {
+                packet["input"].as_str().ok_or("需要文本")?;
+                packet["scope"] = json!("all");
+                Ok(Change::reply(packet))
+            }
+            Self::Mark => {
+                let _: [i32; 2] =
+                    serde_json::from_value(packet["input"].clone()).map_err(|_| "需要一对坐标")?;
+                packet["scope"] = json!("team");
+                let mut next = state.clone();
+                next.marked += 1;
+                Ok(Change::replace(next, packet))
+            }
+        }
+    }
+}
+
 struct Sender;
 
-impl Module<u64, Packet> for Notice {
-    fn apply(&self, _: &u64, input: Packet) -> Result<Change<u64, Packet>, String> {
-        let Packet::Input(ctx, Value::String(text)) = input else {
-            return Err("需要文本".into());
-        };
-        Ok(Change::reply(Packet::Announcement(ctx, text)))
-    }
-}
-
-impl Module<u64, Packet> for Mark {
-    fn apply(&self, count: &u64, input: Packet) -> Result<Change<u64, Packet>, String> {
-        let Packet::Input(ctx, value) = input else {
-            return Err("需要坐标".into());
-        };
-        let point = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        Ok(Change::replace(count + 1, Packet::Marker(ctx, point)))
-    }
-}
-
-impl Module<u64, Packet> for Sender {
-    fn apply(&self, count: &u64, input: Packet) -> Result<Change<u64, Packet>, String> {
-        let deliveries = match input {
-            Packet::Announcement(ctx, text) => ctx
-                .members
-                .into_iter()
-                .map(|peer| (peer, json!(text)))
-                .collect(),
-            Packet::Marker(ctx, point) => {
-                let mut targets = Vec::new();
-                for peer in ctx.members {
-                    if peer.team == ctx.actor.team && !Rc::ptr_eq(&peer, &ctx.actor) {
-                        targets.push((peer, json!(point)));
-                    }
-                }
+impl Module<State, Value> for Sender {
+    fn apply(&self, state: &State, mut packet: Value) -> Result<Change<State, Value>, String> {
+        let mut targets: Vec<String> =
+            serde_json::from_value(packet["members"].take()).map_err(|e| e.to_string())?;
+        let reply = match packet["scope"].as_str() {
+            Some("all") => Value::Null,
+            Some("team") => {
+                let actor = packet["actor"].as_str().ok_or("缺少身份")?;
+                let team = state.teams.get(actor).ok_or("尚未分队")?;
+                targets.retain(|p| p != actor && state.teams.get(p.as_str()) == Some(team));
                 if targets.is_empty() {
                     return Err("没有在线队友".into());
                 }
-                targets.push((ctx.actor, json!({"marked":count})));
-                targets
+                json!({"marked": state.marked})
             }
-            _ => return Err("无法投递".into()),
+            _ => return Err("未知投递范围".into()),
         };
-        Ok(Change::reply(Packet::Plan(deliveries)))
+        let notices: Vec<_> = targets.into_iter().map(|p| (p, &packet["input"])).collect();
+        Ok(Change::reply(json!([reply, notices])))
     }
 }
 
-// 对照版本由入口自己组织投递，无须为内部依赖注册独立组件或开放动作。
-struct WithDelivery<M>(M);
+struct WithDelivery(Handler);
 
-impl<M: Module<u64, Packet>> Module<u64, Packet> for WithDelivery<M> {
-    fn apply(&self, state: &u64, input: Packet) -> Result<Change<u64, Packet>, String> {
+impl Module<State, Value> for WithDelivery {
+    fn apply(&self, state: &State, input: Value) -> Result<Change<State, Value>, String> {
         self.0
             .apply(state, input)?
             .and_then(state, |candidate, intent| Sender.apply(candidate, intent))
     }
 }
 
-struct Host {
-    room: Room<'static, u64, Packet>,
-    links: Vec<(Peer, Vec<Value>)>,
-}
+type Host = Shared<'static, State, Messages>;
 
-impl Host {
-    fn new(separate_sender: bool) -> Self {
-        let mut registry = Registry::default();
-        let interface = |a, b| Interface::new(a, b).with_preview();
-        let mut routes = vec![
-            Route::new("announce", "notice", interface("text", "plan")),
-            Route::new("mark", "marker", interface("xy", "plan")),
-        ];
+fn open(separate_sender: bool) -> Host {
+    let mut registry = Registry::default();
+    let interface = |input, output| Interface::new(input, output).with_preview();
+    if separate_sender {
+        registry
+            .register("sender", interface("intent", "plan"), || Ok(Sender))
+            .unwrap();
+    }
+    let mut routes = Vec::new();
+    for (action, input, handler) in [
+        ("announce", "text", Handler::Announce),
+        ("mark", "xy", Handler::Mark),
+    ] {
+        let route = Route::new(action, action, interface(input, "plan"));
         if separate_sender {
             registry
-                .register("notice", interface("text", "intent"), || Ok(Notice))
+                .register(action, interface(input, "intent"), move || Ok(handler))
                 .unwrap();
-            registry
-                .register("marker", interface("xy", "intent"), || Ok(Mark))
-                .unwrap();
-            registry
-                .register("sender", interface("intent", "plan"), || Ok(Sender))
-                .unwrap();
-            routes = routes.into_iter().map(|r| r.then("sender")).collect();
+            routes.push(route.then("sender"));
         } else {
             registry
-                .register("notice", interface("text", "plan"), || {
-                    Ok(WithDelivery(Notice))
+                .register(action, interface(input, "plan"), move || {
+                    Ok(WithDelivery(handler))
                 })
                 .unwrap();
-            registry
-                .register("marker", interface("xy", "plan"), || Ok(WithDelivery(Mark)))
-                .unwrap();
-        }
-        let core = Core::new("lab", routes);
-        let room = registry.open(&core, &Ruleset::all(&core), 0).unwrap();
-        Self {
-            room,
-            links: Vec::new(),
+            routes.push(route);
         }
     }
-
-    fn connect(&mut self, team: u8) -> Peer {
-        let peer = Rc::new(Member { team });
-        self.links.push((peer.clone(), Vec::new()));
-        peer
-    }
-
-    // 先按连接认人。宿主只认识通用信封，不解释动作或输入内容。
-    fn receive(&mut self, actor: &Peer, bytes: &[u8]) -> Result<Option<u64>, String> {
-        if !self.links.iter().any(|(p, _)| Rc::ptr_eq(p, actor)) {
-            return Err("连接不属于本房间".into());
-        }
-        let ctx = Context {
-            actor: actor.clone(),
-            members: self.links.iter().map(|(p, _)| p.clone()).collect(),
-        };
-        match decode(bytes).map_err(|e| e.to_string())? {
-            Request::Submit { action, payload } => {
-                let receipt = self.room.submit(&action, Packet::Input(ctx, payload))?;
-                let Packet::Plan(plan) = receipt.result else {
-                    panic!("错误的发包组件")
-                };
-                self.publish(plan);
-                Ok(Some(receipt.id))
-            }
-            Request::Preview { action, payload } => {
-                self.room.preview(&action, Packet::Input(ctx, payload))?;
-                Ok(None)
-            }
-            _ => Err("只接受已连接玩家的业务请求".into()),
-        }
-    }
-
-    fn publish(&mut self, plan: Delivery) {
-        for (target, msg) in plan {
-            if let Some((_, inbox)) = self.links.iter_mut().find(|(p, _)| Rc::ptr_eq(p, &target)) {
-                inbox.push(msg);
-            }
-        }
-    }
-
-    fn drain(&mut self) -> Vec<Vec<Value>> {
-        self.links
-            .iter_mut()
-            .map(|(_, inbox)| std::mem::take(inbox))
-            .collect()
-    }
+    let core = Core::new("lab", routes);
+    let state = State {
+        teams: BTreeMap::from([("a", 1), ("b", 1), ("c", 2)]),
+        marked: 0,
+    };
+    let room = registry.open(&core, &Ruleset::all(&core), state).unwrap();
+    Shared::new("lab", room, Messages, Limits::default()).unwrap()
 }
 
-// 每个控件只提供自己的动作标识和参数，共用协议写入和投递入口。
-fn submit(
-    host: &mut Host,
-    actor: &Peer,
-    action: &str,
-    payload: Value,
-) -> Result<Option<u64>, String> {
-    let mut line = Vec::new();
-    let request = Request::Submit {
-        action: action.into(),
-        payload,
+fn pop(host: &mut Host, link: &Connection) -> Reply {
+    decode(&host.pop(link).expect("缺少消息")).unwrap()
+}
+
+fn exchange(host: &mut Host, link: &Connection, bytes: &[u8]) -> Reply {
+    host.receive(link, Incoming::parse(bytes)).unwrap();
+    pop(host, link)
+}
+
+fn join(host: &mut Host, player: &str) -> Connection {
+    let link = host.connect(player).unwrap();
+    let Reply::Joined { actions, .. } = exchange(host, &link, JOIN) else {
+        panic!("缺少入房清单")
     };
-    gwu_protocol::send(&mut line, &request).unwrap();
-    host.receive(actor, &line)
+    assert_eq!(
+        actions
+            .iter()
+            .map(|a| (a.id.as_str(), a.input.as_str()))
+            .collect::<Vec<_>>(),
+        [("announce", "text"), ("mark", "xy")]
+    );
+    link
+}
+
+const JOIN: &[u8] = br#"{"type":"join","room":"lab"}"#;
+const MARK: &[u8] = br#"{"type":"submit","action":"mark","payload":[3,4]}"#;
+const PREVIEW: &[u8] = br#"{"type":"preview","action":"mark","payload":[3,4]}"#;
+
+fn mark(host: &mut Host, actor: &Connection, id: u64) {
+    let count = host.room().state().marked + 1;
+    assert_eq!(
+        exchange(host, actor, MARK),
+        Reply::Accepted {
+            room: "lab".into(),
+            id,
+            action: "mark".into(),
+            payload: json!({"marked": count}),
+        }
+    );
+    assert_eq!(host.room().state().marked, count);
 }
 
 #[test]
 fn different_actions_share_transport_and_publish_only_after_commit() {
-    for separate_sender in [false, true] {
-        check_delivery(Host::new(separate_sender));
-    }
-}
+    for separate in [false, true] {
+        let mut host = open(separate);
+        let a = join(&mut host, "a");
+        let b = join(&mut host, "b");
+        let c = join(&mut host, "c");
+        let announce = br#"{"type":"submit","action":"announce","payload":"!sin(x)"}"#;
+        assert!(matches!(
+            exchange(&mut host, &c, announce),
+            Reply::Accepted {
+                id: 1,
+                payload: Value::Null,
+                ..
+            }
+        ));
+        for peer in [&a, &b, &c] {
+            assert_eq!(
+                pop(&mut host, peer),
+                Reply::Notice {
+                    room: "lab".into(),
+                    id: 1,
+                    action: "announce".into(),
+                    payload: json!("!sin(x)"),
+                }
+            );
+        }
 
-fn check_delivery(mut host: Host) {
-    let a = host.connect(1);
-    let _b = host.connect(1);
-    let c = host.connect(2);
-    let offers: Vec<_> = host
-        .room
-        .offers()
-        .into_iter()
-        .map(|o| (o.id, o.interface.input))
-        .collect();
-    assert_eq!(
-        offers,
-        [
-            ("announce".into(), "text".into()),
-            ("mark".into(), "xy".into())
-        ]
-    );
-    assert_eq!(
-        submit(&mut host, &c, "announce", json!("!sin(x)")),
-        Ok(Some(1))
-    );
-    assert_eq!(host.drain(), vec![vec![json!("!sin(x)")]; 3]);
-    assert_eq!(
-        host.receive(&a, br#"{"type":"preview","action":"mark","payload":[3,4]}"#),
-        Ok(None)
-    );
-    assert_eq!(
-        submit(&mut host, &c, "mark", json!([3, 4])).unwrap_err(),
-        "没有在线队友"
-    );
-    assert_eq!(*host.room.state(), 0);
-    assert!(host.drain().iter().all(Vec::is_empty));
-    assert_eq!(submit(&mut host, &a, "mark", json!([3, 4])), Ok(Some(2)));
-    assert_eq!(
-        host.drain(),
-        vec![vec![json!({"marked":1})], vec![json!([3, 4])], vec![]]
-    );
-    assert_eq!(*host.room.state(), 1);
+        assert_eq!(
+            exchange(&mut host, &a, PREVIEW),
+            Reply::Preview {
+                action: "mark".into(),
+                payload: json!({"marked": 1})
+            }
+        );
+        for request in [PREVIEW, MARK] {
+            assert_eq!(
+                exchange(&mut host, &c, request),
+                Reply::Rejected {
+                    reason: "没有在线队友".into()
+                }
+            );
+        }
+        assert_eq!(host.room().state().marked, 0);
+        for peer in [&a, &b, &c] {
+            assert!(host.pop(peer).is_none());
+        }
+
+        mark(&mut host, &a, 2);
+        assert_eq!(
+            pop(&mut host, &b),
+            Reply::Notice {
+                room: "lab".into(),
+                id: 2,
+                action: "mark".into(),
+                payload: json!([3, 4]),
+            }
+        );
+        assert_eq!(host.room().state().marked, 1);
+        for peer in [&a, &b, &c] {
+            assert!(host.pop(peer).is_none());
+        }
+    }
 }
 
 #[test]
 fn identities_and_destinations_cannot_be_supplied_or_reused_by_clients() {
-    let mut host = Host::new(true);
-    let a = host.connect(1);
-    let b = host.connect(1);
-    let mut other = Host::new(false);
-    let foreign = other.connect(1);
+    let mut host = open(true);
+    let a = join(&mut host, "a");
+    let b = join(&mut host, "b");
+    let mut other = open(false);
+    let foreign = join(&mut other, "a");
     for bytes in [
         r#"{"type":"submit","action":"mark","payload":[3,4],"actor":"b"}"#,
         r#"{"type":"submit","action":"mark","payload":{"to":"all","point":[3,4]}}"#,
         r#"{"type":"submit","action":"sender","payload":"all"}"#,
     ] {
-        assert!(host.receive(&a, bytes.as_bytes()).is_err());
+        assert!(matches!(
+            exchange(&mut host, &a, bytes.as_bytes()),
+            Reply::Rejected { .. }
+        ));
     }
-    assert!(submit(&mut host, &foreign, "mark", json!([3, 4])).is_err());
-    let delayed = vec![(b.clone(), json!(42)), (foreign, json!(43))];
-    host.links.pop();
-    let _reconnected = host.connect(1);
-    assert!(submit(&mut host, &b, "mark", json!([3, 4])).is_err());
-    host.publish(delayed);
-    assert!(other.drain().iter().all(Vec::is_empty));
-    assert!(host.drain().iter().all(Vec::is_empty));
-    assert_eq!(submit(&mut host, &a, "mark", json!([3, 4])), Ok(Some(1)));
-    assert_eq!(host.drain()[1], vec![json!([3, 4])]);
+    assert!(host.receive(&foreign, Incoming::parse(MARK)).is_err());
+    assert!(other.pop(&foreign).is_none());
+    assert!(host.pop(&b).is_none());
+    assert_eq!(other.room().state().marked, 0);
+    mark(&mut host, &a, 1);
+}
+
+#[test]
+fn replacing_a_connection_drops_its_queue_and_ignores_late_input_and_disconnect() {
+    let mut host = open(true);
+    let a = join(&mut host, "a");
+    let old = join(&mut host, "b");
+    let delayed = Incoming::parse(MARK);
+    // 第一条通知仍在旧连接的队列里。同名重连必须重新加入。
+    mark(&mut host, &a, 1);
+    let new = host.connect("b").unwrap();
+    assert!(!host.connected(&old));
+    assert!(host.pop(&new).is_none());
+    assert!(matches!(
+        exchange(&mut host, &new, MARK),
+        Reply::Rejected { .. }
+    ));
+    assert!(matches!(
+        exchange(&mut host, &a, MARK),
+        Reply::Rejected { .. }
+    ));
+    assert!(matches!(
+        exchange(&mut host, &new, JOIN),
+        Reply::Joined { .. }
+    ));
+
+    mark(&mut host, &a, 2);
+    assert!(host.receive(&old, delayed).is_err());
+    host.disconnect(&old);
+    assert!(host.connected(&new));
+    assert!(host.pop(&old).is_none());
+    assert!(matches!(pop(&mut host, &new), Reply::Notice { id: 2, .. }));
+    assert!(host.pop(&new).is_none());
+    mark(&mut host, &new, 3);
+    assert!(matches!(pop(&mut host, &a), Reply::Notice { id: 3, .. }));
+    host.disconnect(&new);
+    assert!(matches!(
+        exchange(&mut host, &a, MARK),
+        Reply::Rejected { .. }
+    ));
+    assert_eq!(host.room().state().marked, 3);
 }

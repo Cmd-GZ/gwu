@@ -1,12 +1,19 @@
-//! 单房间、单连接的本地宿主。只解释会话信封，把载荷交给房间选择的模块。
+//! 单房间宿主。Session 用于单连接，Shared 在多个本地连接间共享一个房间。
+//! 只解释会话信封，把载荷交给房间选择的模块。
 //! 嵌入程序可自行调用 tick，也可让 drive 在等待输入期间维持固定节拍。
 
 mod driver;
+mod shared;
+mod tcp;
+
+pub use tcp::TcpRoom;
+
+pub use shared::{Connection, Context, Direct, Limits, Plan, Routing, Shared};
 
 pub use driver::{Incoming, MAX_REQUEST_BYTES};
 
-use gwu_framework::{Room, Ruleset};
-use gwu_protocol::{Offer, Reply, Request};
+use gwu_framework::{Candidate, Room, Ruleset};
+use gwu_protocol::{Offer, Reply, Request, decode};
 use serde_json::Value;
 
 pub struct Session<'a, S> {
@@ -36,36 +43,15 @@ impl<'a, S> Session<'a, S> {
     }
 
     fn description(&self) -> Reply {
-        let actions = self
-            .room
-            .offers()
-            .into_iter()
-            .map(|offer| Offer {
-                id: offer.id,
-                input: offer.interface.input,
-                output: offer.interface.output,
-                preview: offer.interface.preview,
-                meta: offer.meta.unwrap_or(Value::Null),
-            })
-            .collect();
-        Reply::Joined {
-            room: self.name.clone(),
-            actions,
-            streams: self
-                .room
-                .streams()
-                .map(|s| gwu_protocol::Stream {
-                    id: s.id.clone(),
-                    output: s.output.clone(),
-                })
-                .collect(),
-        }
+        description(&self.name, self.room.offers(), self.room.streams())
     }
 
     /// 由宿主切换。已加入的连接同时得到新的动作清单。
     pub fn set_rules(&mut self, rules: &Ruleset) -> Result<Option<Reply>, String> {
-        self.room.set_rules(rules)?;
-        Ok(self.joined.then(|| self.description()))
+        self.room.set_rules_checked(rules, |candidate| {
+            let reply = readable(candidate_description(&self.name, candidate))?;
+            Ok(self.joined.then_some(reply))
+        })
     }
 
     pub fn handle(&mut self, request: Request) -> Result<Reply, String> {
@@ -77,23 +63,30 @@ impl<'a, S> Session<'a, S> {
                 if room != self.name {
                     return Err(format!("找不到房间「{room}」"));
                 }
+                let reply = readable(self.description())?;
                 self.joined = true;
-                Ok(self.description())
+                Ok(reply)
             }
             _ if !self.joined => Err("请先加入房间".into()),
-            Request::Preview { action, payload } => Ok(Reply::Preview {
+            Request::Preview { action, payload } => readable(Reply::Preview {
                 payload: self.room.preview(&action, payload)?,
                 action,
             }),
-            Request::Submit { action, payload } => {
-                let receipt = self.room.submit(&action, payload)?;
-                Ok(Reply::Accepted {
-                    room: self.name.clone(),
-                    id: receipt.id,
-                    action,
-                    payload: receipt.result,
-                })
-            }
+            Request::Submit { action, payload } => self.room.submit_checked(
+                &action,
+                |_| Ok(payload),
+                |candidate, receipt| {
+                    if candidate.has_write() {
+                        readable(candidate_description(&self.name, candidate))?;
+                    }
+                    readable(Reply::Accepted {
+                        room: self.name.clone(),
+                        id: receipt.id,
+                        action: action.clone(),
+                        payload: receipt.result,
+                    })
+                },
+            ),
         }
     }
 
@@ -104,18 +97,61 @@ impl<'a, S> Session<'a, S> {
 
     /// 断开连接会停止投递，但不会阻止宿主推进房间。
     pub fn tick(&mut self) -> Result<Vec<Reply>, String> {
-        let events = self.room.tick()?;
-        if !self.joined {
-            return Ok(Vec::new());
-        }
-        Ok(events
+        self.room.tick_checked(|candidate, events| {
+            if candidate.has_write() {
+                readable(candidate_description(&self.name, candidate))?;
+            }
+            if !self.joined {
+                return Ok(Vec::new());
+            }
+            events
+                .into_iter()
+                .map(|event| {
+                    readable(Reply::Update {
+                        room: self.name.clone(),
+                        tick: event.tick,
+                        stream: event.stream,
+                        payload: event.payload,
+                    })
+                })
+                .collect()
+        })
+    }
+}
+
+// 单连接按值返回回复。连同信封一起校验，以免客体合法的 JSON 包装后无法读回。
+fn readable(reply: Reply) -> Result<Reply, String> {
+    let bytes = serde_json::to_vec(&reply).map_err(|e| e.to_string())?;
+    decode::<Reply>(&bytes).map_err(|e| format!("房间回复无法读回，{e}"))?;
+    Ok(reply)
+}
+
+fn candidate_description<S>(name: &str, candidate: &Candidate<S, Value>) -> Reply {
+    description(name, candidate.offers(), candidate.streams())
+}
+
+fn description<'a>(
+    name: &str,
+    offers: Vec<gwu_framework::Offer<Value>>,
+    streams: impl Iterator<Item = &'a gwu_framework::Stream>,
+) -> Reply {
+    Reply::Joined {
+        room: name.to_owned(),
+        actions: offers
             .into_iter()
-            .map(|event| Reply::Update {
-                room: self.name.clone(),
-                tick: event.tick,
-                stream: event.stream,
-                payload: event.payload,
+            .map(|o| Offer {
+                id: o.id,
+                input: o.interface.input,
+                output: o.interface.output,
+                preview: o.interface.preview,
+                meta: o.meta.unwrap_or(Value::Null),
             })
-            .collect())
+            .collect(),
+        streams: streams
+            .map(|s| gwu_protocol::Stream {
+                id: s.id.clone(),
+                output: s.output.clone(),
+            })
+            .collect(),
     }
 }

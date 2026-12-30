@@ -1,4 +1,7 @@
-//! 在 buffer/v1 上试验 room-json/v1。所有可提交的状态变化都经过 Change。
+//! 房间适配器。公共层只看见一次 apply 或 tick，不解释父组件的调用过程。
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use gwu_framework::{Change, Interface, Module, Task};
 use gwu_protocol::json;
 use gwu_wasm_host::{Cache, Guest};
@@ -12,6 +15,9 @@ use crate::{
 
 const BUFFER: usize = 16 * 1024;
 const ABI: &str = "room-json/v1";
+const CALL_ABI: &str = "room-call/v1";
+// 父入口、每次子调用和恢复都要创建新 Wasm 实例。整棵调用树共用这一份上限。
+const MAX_CALLS: usize = 32;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
@@ -25,12 +31,24 @@ enum Descriptor {
         preview: bool,
         #[serde(default)]
         meta: Value,
+        #[serde(default, deserialize_with = "json::objects")]
+        requires: Vec<Port>,
     },
     Task {
         abi: String,
         state: Option<String>,
         output: Option<String>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Port {
+    id: String,
+    input: String,
+    output: String,
+    #[serde(default)]
+    optional: bool,
 }
 
 // 缺少 next 表示保留原状态。显式 null 表示将状态改为 JSON null。
@@ -48,11 +66,28 @@ struct Reply {
     payload: Option<Value>,
 }
 
-fn change<P>(next: Option<Value>, payload: P) -> Change<Value, P> {
-    match next {
-        Some(state) => Change::replace(state, payload),
-        None => Change::reply(payload),
-    }
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Response {
+    Done(Reply),
+    Call {
+        call: String,
+        input: Value,
+        context: Value,
+    },
+}
+
+// 可选槽未绑定时没有 payload。已绑定的组件返回 null 时仍带有这个键。
+#[derive(Serialize)]
+struct Resume {
+    context: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payload: Option<Value>,
+}
+
+struct Calls {
+    resume: Guest,
+    slots: BTreeMap<String, Option<Adapter>>,
 }
 
 #[derive(Clone)]
@@ -61,29 +96,100 @@ struct Adapter {
     scope: Scope,
     guest: Guest,
     meta: Value,
+    calls: Option<Rc<Calls>>,
+}
+
+// 只在一次顶层步骤中存活。子组件的写入先留在这里，失败直接丢弃整个对象。
+struct Work<'a> {
+    initial: &'a Value,
+    next: Option<Value>,
+    remaining: usize,
+}
+
+impl<'a> Work<'a> {
+    fn new(initial: &'a Value) -> Self {
+        Self {
+            initial,
+            next: None,
+            remaining: MAX_CALLS,
+        }
+    }
+
+    fn state(&self) -> &Value {
+        self.next.as_ref().unwrap_or(self.initial)
+    }
+
+    fn finish<P>(self, payload: P) -> Change<Value, P> {
+        match self.next {
+            Some(state) => Change::replace(state, payload),
+            None => Change::reply(payload),
+        }
+    }
 }
 
 impl Adapter {
-    fn call(&self, state: &Value, argument: impl Serialize) -> Result<Reply, String> {
-        // 前后两个紧凑 JSON 值的边界是字节偏移，不要求客体实现一种公共 JSON 外壳。
-        let mut request = self.scope.encode(state)?;
+    fn invoke(
+        &self,
+        work: &mut Work,
+        guest: &Guest,
+        argument: impl Serialize,
+    ) -> Result<Response, String> {
+        work.remaining = work
+            .remaining
+            .checked_sub(1)
+            .ok_or_else(|| format!("模块「{}」调用次数超过 {MAX_CALLS}", self.id))?;
+        // 每次恢复重新取当前作用域的值，不能把调用前的旧状态覆盖回去。
+        let mut request = self.scope.encode(work.state())?;
         let split = request.len();
         serde_json::to_writer(&mut request, &argument).map_err(|e| e.to_string())?;
-        let bytes = self
-            .guest
+        let bytes = guest
             .call_bytes(&request, split as i32, BUFFER)
             .map_err(|e| format!("模块「{}」，{e}", self.id))?;
-        let mut reply: Reply =
-            json::decode(&bytes).map_err(|e| format!("模块「{}」返回无效结果，{e}", self.id))?;
-        if let Some(next) = reply.next.take() {
-            let updated = self
-                .scope
-                .replace(state, next)
-                .map_err(|e| format!("模块「{}」，{e}", self.id))?;
-            encode_state(&updated).map_err(|e| format!("模块「{}」，{e}", self.id))?;
-            reply.next = Some(updated);
+        json::decode(&bytes).map_err(|e| format!("模块「{}」返回无效结果，{e}", self.id))
+    }
+
+    fn run(&self, work: &mut Work, argument: impl Serialize) -> Result<Option<Value>, String> {
+        let mut response = self.invoke(work, &self.guest, argument)?;
+        loop {
+            match response {
+                Response::Done(reply) => {
+                    if let Some(next) = reply.next {
+                        let updated = self
+                            .scope
+                            .replace(work.state(), next)
+                            .map_err(|e| format!("模块「{}」，{e}", self.id))?;
+                        encode_state(&updated).map_err(|e| format!("模块「{}」，{e}", self.id))?;
+                        work.next = Some(updated);
+                    }
+                    return Ok(reply.payload);
+                }
+                Response::Call {
+                    call,
+                    input,
+                    context,
+                } => {
+                    let calls = self
+                        .calls
+                        .as_ref()
+                        .ok_or_else(|| format!("模块「{}」不支持子调用", self.id))?;
+                    let child = calls
+                        .slots
+                        .get(&call)
+                        .ok_or_else(|| format!("模块「{}」未声明依赖「{call}」", self.id))?;
+                    let payload = child
+                        .as_ref()
+                        .map(|c| c.step(work, input))
+                        .transpose()
+                        .map_err(|e| format!("模块「{}」依赖「{call}」，{e}", self.id))?;
+                    response = self.invoke(work, &calls.resume, Resume { context, payload })?;
+                }
+            }
         }
-        Ok(reply)
+    }
+
+    fn step(&self, work: &mut Work, input: Value) -> Result<Value, String> {
+        self.run(work, input)?
+            .ok_or_else(|| format!("模块「{}」未返回 payload", self.id))
     }
 }
 
@@ -93,31 +199,103 @@ impl Module<Value, Value> for Adapter {
     }
 
     fn apply(&self, state: &Value, payload: Value) -> Result<Change<Value, Value>, String> {
-        let reply = self.call(state, payload)?;
-        let result = reply
-            .payload
-            .ok_or_else(|| format!("模块「{}」未返回 payload", self.id))?;
-        Ok(change(reply.next, result))
+        let mut work = Work::new(state);
+        let result = self.step(&mut work, payload)?;
+        Ok(work.finish(result))
     }
 }
 
 impl Task<Value, Value> for Adapter {
     fn tick(&self, state: &Value, tick: u64) -> Result<Change<Value, Option<Value>>, String> {
-        let reply = self.call(state, tick)?;
-        Ok(change(reply.next, reply.payload))
+        let mut work = Work::new(state);
+        let result = self.run(&mut work, tick)?;
+        Ok(work.finish(result))
     }
 }
 
+enum Role {
+    Step(Interface),
+    Task(Option<String>),
+}
+
+pub(super) struct Binding {
+    role: Role,
+    adapter: Adapter,
+}
+
+pub(super) type Children = BTreeMap<String, Option<Binding>>;
+
+impl Binding {
+    /// 只把公开路线上的步骤和定时任务放进注册表。私有绑定只交给父组件。
+    pub fn register(self, registry: &mut Modules, ordinal: usize) -> Result<String, String> {
+        let adapter = self.adapter;
+        // 位置独立编号，避免把用户提供的动作名和组件名拼成有歧义的键。
+        let name = format!("{ordinal} · {}", adapter.id);
+        match self.role {
+            Role::Step(interface) => {
+                registry.register(&name, interface, move || Ok(adapter.clone()))
+            }
+            Role::Task(output) => {
+                registry.register_task(&name, output.as_deref(), move || Ok(adapter.clone()))
+            }
+        }?;
+        Ok(name)
+    }
+}
+
+fn ports(
+    requires: Vec<Port>,
+    mut children: Children,
+    preview: bool,
+) -> Result<BTreeMap<String, Option<Adapter>>, String> {
+    let mut slots = BTreeMap::new();
+    for port in requires {
+        let id = port.id;
+        if id.trim().is_empty()
+            || port.input.trim().is_empty()
+            || port.output.trim().is_empty()
+            || slots.contains_key(&id)
+        {
+            return Err(format!("依赖「{id}」为空、重复或缺少格式"));
+        }
+        let Some(child) = children.remove(&id).flatten() else {
+            if !port.optional {
+                return Err(format!("缺少必需依赖「{id}」"));
+            }
+            slots.insert(id, None);
+            continue;
+        };
+        let name = &child.adapter.id;
+        let Role::Step(actual) = child.role else {
+            return Err(format!("依赖「{id}」不能调用定时模块「{name}」"));
+        };
+        if actual.input != port.input || actual.output != port.output {
+            return Err(format!(
+                "依赖「{id}」模块「{name}」格式不匹配，要求 {} → {}，实际 {} → {}",
+                port.input, port.output, actual.input, actual.output
+            ));
+        }
+        if preview && !actual.preview {
+            return Err(format!("依赖「{id}」模块「{name}」不支持预览"));
+        }
+        slots.insert(id, Some(child.adapter));
+    }
+    if let Some(id) = children.keys().next() {
+        return Err(format!("未声明依赖「{id}」"));
+    }
+    Ok(slots)
+}
+
 /// 接口来自选中的模块。清单可以要求一个接口，不能代替模块声明自己支持它。
-pub(crate) fn register(
-    registry: &mut Modules,
+pub(super) fn bind(
     cache: &mut Cache,
     bytes: &[u8],
     id: &str,
     required_state: Option<&str>,
     initial: &Value,
     scope: Scope,
-) -> Result<(), String> {
+    children: Children,
+) -> Result<Binding, String> {
     let visible = scope.encode(initial)?;
     let describe = cache
         .bind(bytes, "gwu_describe_v1")
@@ -126,12 +304,9 @@ pub(crate) fn register(
         .call_bytes(&visible, 0, BUFFER)
         .map_err(|e| e.to_string())?;
     let description: Descriptor = json::decode(&raw).map_err(|e| format!("无效的模块声明，{e}"))?;
-    let (abi, state) = match &description {
-        Descriptor::Step { abi, state, .. } | Descriptor::Task { abi, state, .. } => (abi, state),
+    let state = match &description {
+        Descriptor::Step { state, .. } | Descriptor::Task { state, .. } => state,
     };
-    if abi != ABI {
-        return Err(format!("不支持 ABI「{abi}」，需要 {ABI}"));
-    }
     if state.as_deref() != required_state {
         return Err(format!(
             "状态格式为 {}，房间要求 {}",
@@ -139,37 +314,70 @@ pub(crate) fn register(
             required_state.unwrap_or("无状态")
         ));
     }
-    let bind = |cache: &mut Cache, entry: &str, meta: Value| -> Result<Adapter, String> {
-        let guest = cache.bind(bytes, entry).map_err(|e| e.to_string())?;
-        Ok(Adapter {
-            id: id.to_owned(),
-            scope,
-            guest,
-            meta,
-        })
-    };
-    match description {
+    let mut entry = |name| cache.bind(bytes, name).map_err(|e| e.to_string());
+    let (role, guest, meta, calls) = match description {
         Descriptor::Step {
+            abi,
             input,
             output,
             preview,
             meta,
+            requires,
             ..
         } => {
-            let adapter = bind(cache, "gwu_apply_v1", meta)?;
-            registry.register(
-                id,
-                Interface {
+            let calls = match abi.as_str() {
+                ABI if requires.is_empty() && children.is_empty() => None,
+                CALL_ABI if !requires.is_empty() => Some(Rc::new(Calls {
+                    slots: ports(requires, children, preview)?,
+                    resume: entry("gwu_resume_v1")?,
+                })),
+                ABI => return Err(format!("{ABI} 步骤不能声明私有依赖")),
+                CALL_ABI => return Err(format!("{CALL_ABI} 缺少依赖声明")),
+                _ => return Err(format!("不支持 ABI「{abi}」")),
+            };
+            (
+                Role::Step(Interface {
                     input,
                     output,
                     preview,
-                },
-                move || Ok(adapter.clone()),
+                }),
+                entry("gwu_apply_v1")?,
+                meta,
+                calls,
             )
         }
-        Descriptor::Task { output, .. } => {
-            let adapter = bind(cache, "gwu_tick_v1", Value::Null)?;
-            registry.register_task(id, output.as_deref(), move || Ok(adapter.clone()))
+        Descriptor::Task { abi, output, .. } => {
+            if abi != ABI || !children.is_empty() {
+                return Err(format!("定时任务只支持无私有依赖的 {ABI}，收到「{abi}」"));
+            }
+            (Role::Task(output), entry("gwu_tick_v1")?, Value::Null, None)
         }
-    }
+    };
+    Ok(Binding {
+        role,
+        adapter: Adapter {
+            id: id.to_owned(),
+            scope,
+            guest,
+            meta,
+            calls,
+        },
+    })
+}
+
+#[test]
+fn an_unbound_slot_differs_from_a_bound_component_returning_null() {
+    use serde_json::json;
+    let reply = |payload| {
+        serde_json::to_value(Resume {
+            context: Value::Null,
+            payload,
+        })
+        .unwrap()
+    };
+    assert_eq!(reply(None), json!({"context":null}));
+    assert_eq!(
+        reply(Some(Value::Null)),
+        json!({"context":null,"payload":null})
+    );
 }

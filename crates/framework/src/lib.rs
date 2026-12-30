@@ -5,7 +5,7 @@ mod registry;
 mod room;
 
 pub use registry::Registry;
-pub use room::{Event, Offer, Receipt, Room, Stream};
+pub use room::{Candidate, Event, Offer, Receipt, Room, Stream};
 
 /// 格式名含版本。声明只校验能否相接，数据本身由接收模块验证。
 #[derive(Clone, Debug, PartialEq, Eq)]

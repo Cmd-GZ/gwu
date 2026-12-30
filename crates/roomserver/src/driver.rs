@@ -10,7 +10,7 @@ use crate::Session;
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 /// 一条已解码的请求或其拒绝原因。无效行也占一个队列位置，回复顺序不变。
-pub struct Incoming(Result<Request, String>);
+pub struct Incoming(pub(super) Result<Request, String>);
 
 impl Incoming {
     pub fn parse(bytes: &[u8]) -> Self {

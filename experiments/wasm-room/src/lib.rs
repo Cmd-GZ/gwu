@@ -7,7 +7,7 @@ mod state;
 use std::path::Path;
 
 use gwu_framework::{Core, Registry, Room, Ruleset};
-use gwu_roomserver::Session;
+use gwu_roomserver::{Limits, Routing, Session, Shared};
 use gwu_wasm_host::Cache;
 use serde_json::Value;
 
@@ -34,6 +34,16 @@ impl Bundle {
     fn room(&self) -> Result<Room<'static, Value, Value>, String> {
         self.registry
             .open(&self.core, &Ruleset::all(&self.core), self.initial.clone())
+    }
+
+    /// 组件选择与单连接共用同一份装配。可信嵌入方提供收发策略和宿主限额。
+    pub fn open_shared<R: Routing<Value>>(
+        &self,
+        name: &str,
+        routing: R,
+        limits: Limits,
+    ) -> Result<Shared<'static, Value, R>, String> {
+        Shared::new(name, self.room()?, routing, limits)
     }
 
     /// 实例可以比装配结果及临时编译缓存活得更久。运行中不再读取目录。

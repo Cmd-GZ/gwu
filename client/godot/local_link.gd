@@ -3,11 +3,15 @@ extends Node
 # 一个连接可同时有待答请求和房间主动更新。控件解释各自的载荷。
 signal room_received(room: String, actions: Array, streams: Array)
 signal answered(request: Dictionary, reply: Dictionary)
+signal notified(notice: Dictionary)
 signal updated(event: Dictionary)
 signal failed(reason: String)
 var pending: Array[Dictionary] = []
 var _connection: Object
 var _room := ""
+var _actions := {}
+var _last_id := 0
+var _accepted_action := ""
 var _streams := {}
 var _seen := {}
 var _tick := 0
@@ -54,9 +58,23 @@ static func _valid_id(id: Variant) -> bool:
 
 
 func _dispatch(reply: Dictionary) -> void:
+	var previous := _accepted_action
+	_accepted_action = ""
 	if reply.type == "joined" and not _room.is_empty():
 		# 规则更新可在没有请求时到达，也可以穿插在请求与回复之间。
 		_manifest(_room, reply)
+	elif reply.type == "notice":
+		# 只有紧随自己回执的同动作通知才能复用该次提交编号。
+		var action = reply.get("action")
+		var id = reply.get("id")
+		if _room.is_empty() or reply.get("room") != _room or not action is String or not _actions.has(action):
+			_fail("通知来自其他房间或未开放的动作")
+		elif (not _valid_id(id) or id < _last_id or (id == _last_id and action != previous)
+				or "payload" not in reply):
+			_fail("无法读取通知或提交编号顺序错误")
+		else:
+			_last_id = int(id)
+			notified.emit(reply)
 	elif reply.type == "update":
 		var stream = reply.get("stream")
 		var tick = reply.get("tick")
@@ -80,14 +98,17 @@ func _receive(request: Dictionary, reply: Dictionary) -> void:
 	if reply.type == "accepted" and reply.get("room") != _room:
 		_fail("响应来自其他房间")
 		return
-	if reply.type == "accepted" and not _valid_id(reply.get("id")):
-		_fail("无法准确读取提交编号")
+	if reply.type == "accepted" and (not _valid_id(reply.get("id")) or reply.id <= _last_id):
+		_fail("提交编号无效或顺序错误")
 		return
 	if request.type in ["preview", "submit"]:
 		var expected := "preview" if request.type == "preview" else "accepted"
 		if reply.type == "rejected" and reply.get("reason") is String:
 			answered.emit(request, reply)
 		elif reply.type == expected and reply.get("action") == request.action and "payload" in reply:
+			if reply.type == "accepted":
+				_last_id = int(reply.id)
+				_accepted_action = request.action
 			answered.emit(request, reply)
 		else:
 			_fail("房间响应与当前动作不匹配")
@@ -118,6 +139,16 @@ func _manifest(room: String, reply: Dictionary) -> void:
 			_fail("事件流声明无效或重复")
 			return
 		names[stream.id] = true
+	var offered := {}
+	for action in reply.actions:
+		if (not action is Dictionary or not action.get("id") is String or action.id.strip_edges().is_empty()
+				or not action.get("input") is String or action.input.strip_edges().is_empty()
+				or not action.get("output") is String or action.output.strip_edges().is_empty()
+				or not action.get("preview") is bool or offered.has(action.id)):
+			_fail("动作声明无效或重复")
+			return
+		offered[action.id] = true
+	_actions = offered
 	_streams = names
 	_room = room
 	room_received.emit(_room, reply.actions, streams)
@@ -132,6 +163,9 @@ func close() -> void:
 	set_process(false)
 	pending.clear()
 	_room = ""
+	_actions.clear()
+	_last_id = 0
+	_accepted_action = ""
 	_streams.clear()
 	_seen.clear()
 	_tick = 0

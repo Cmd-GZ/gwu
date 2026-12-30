@@ -9,11 +9,25 @@ use serde_json::Value;
 
 pub const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
+pub fn select_default(catalog: &mut Value, slot: &str, id: &str) {
+    let entry = catalog["defaults"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["slot"] == slot)
+        .unwrap_or_else(|| panic!("示例清单缺少默认项 {slot}"));
+    entry["module"] = Value::from(id);
+}
+
 pub struct Directory(pub PathBuf);
 
 impl Directory {
+    pub fn empty() -> Self {
+        Self(scratch::create())
+    }
+
     pub fn copy() -> Self {
-        let dir = Self(scratch::create());
+        let dir = Self::empty();
         fs::create_dir_all(dir.0.join("target/guests")).unwrap();
         for file in [
             "core.json",

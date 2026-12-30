@@ -1,8 +1,8 @@
 //! 进程内按代码内容复用编译结果。每次调用都有新的线性内存和燃料。
 use std::{collections::BTreeMap, rc::Rc};
 use wasmi::{
-    Caller, CompilationMode, Config, Engine, Error, Linker, Module, Store, StoreLimits,
-    StoreLimitsBuilder, ValType::I32,
+    Caller, CompilationMode, Config, Engine, Error, ExternType, Linker, Module, Store, StoreLimits,
+    StoreLimitsBuilder, ValType, ValType::I32,
 };
 
 pub mod artifact;
@@ -92,7 +92,7 @@ impl Cache {
         let export = code.module.get_export(entry);
         let func = export.as_ref().and_then(|item| item.func());
         if !func.is_some_and(|f| f.params() == [I32; 4] && f.results() == [I32]) {
-            return Err(format!("模块缺少兼容的入口 {entry}").into());
+            return Err(function_error(&code.module, entry, "(i32, i32, i32, i32) -> i32").into());
         }
         let guest = Guest {
             code,
@@ -106,6 +106,35 @@ impl Cache {
         }
         Ok(guest)
     }
+}
+
+// 仅在函数校验失败时展开实际签名，便于组件作者核对导出。
+fn function_error(module: &Module, name: &str, expected: &str) -> String {
+    let problem = match module.get_export(name) {
+        None => format!("模块缺少入口 {name}"),
+        Some(ExternType::Func(f)) => {
+            let types = |values: &[ValType]| {
+                values
+                    .iter()
+                    .map(|v| format!("{v:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+                    .to_ascii_lowercase()
+            };
+            let params = types(f.params());
+            let results = types(f.results());
+            let result = if f.results().len() == 1 {
+                results
+            } else {
+                format!("({results})")
+            };
+            format!("模块入口 {name} 签名不匹配，实际为 ({params}) -> {result}")
+        }
+        Some(ExternType::Memory(_)) => format!("导出 {name} 的类型为线性内存"),
+        Some(ExternType::Table(_)) => format!("导出 {name} 的类型为表"),
+        Some(ExternType::Global(_)) => format!("导出 {name} 的类型为全局变量"),
+    };
+    format!("{problem}，期望 {expected}")
 }
 
 type Session = Store<StoreLimits>;
@@ -126,11 +155,21 @@ impl Guest {
             .code
             .linker
             .instantiate_and_start(&mut store, &self.code.module)?;
-        instance.get_memory(&store, "memory").ok_or("缺少 memory")?;
-        instance.get_typed_func::<i32, i32>(&store, "malloc")?;
+        instance.get_memory(&store, "memory").ok_or_else(|| {
+            if self.code.module.get_export("memory").is_some() {
+                "导出 memory 需要线性内存类型"
+            } else {
+                "缺少 memory"
+            }
+        })?;
         instance
-            .get_typed_func::<(), ()>(&store, "_initialize")?
-            .call(&mut store, ())?;
+            .get_typed_func::<i32, i32>(&store, "malloc")
+            .map_err(|_| function_error(&self.code.module, "malloc", "(i32) -> i32"))?;
+        instance
+            .get_typed_func::<(), ()>(&store, "_initialize")
+            .map_err(|_| function_error(&self.code.module, "_initialize", "() -> ()"))?
+            .call(&mut store, ())
+            .map_err(|err| format!("调用 _initialize 失败，{err}"))?;
         Ok((store, instance))
     }
 
@@ -156,7 +195,9 @@ impl Guest {
         let memory = instance.get_memory(&store, "memory").ok_or("缺少 memory")?;
         let alloc = instance.get_typed_func::<i32, i32>(&store, "malloc")?;
         let run = instance.get_typed_func::<(i32, i32, i32, i32), i32>(&store, &self.entry)?;
-        let ptr = alloc.call(&mut store, capacity as i32)?;
+        let ptr = alloc
+            .call(&mut store, capacity as i32)
+            .map_err(|err| format!("调用 malloc 失败，{err}"))?;
         if ptr <= 0 || (ptr as usize) > memory.data_size(&store).saturating_sub(capacity) {
             return Err("模块缓冲区地址无效".into());
         }

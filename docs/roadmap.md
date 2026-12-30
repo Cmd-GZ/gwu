@@ -22,12 +22,15 @@
 | 无玩家输入时的自主推进 | [宿主驱动器](../crates/roomserver/src/driver.rs) 维护独立定时循环。[向量房间测试](../crates/roomserver/tests/vectors.rs) 验证提交一次后保持连接且无新输入、关闭全部玩家动作、断连后继续推进、重新加入及双房间隔离。 |
 | 内置逻辑提取与跨语言替换 | 向量测试分别以内置 `/swap` 与拆分后的两步组合运行同一套消息；客户端仅见公开动作 `run`，无法直接调用内部依赖。[跨语言替换测试](../experiments/wasm-room/tests/substitution.rs) 使用相同请求序列核对原生 Rust 与 Wasm 实现的回复、状态、时钟与编号（拒绝时允许 Wasm 诊断附带模块位置前缀）。 |
 | 单动作多字段输入 | [结构化输入测试](../crates/roomserver/tests/structured_input.rs) 按动作元数据构造多字段载荷，处理器统一校验坐标轴与位移并从房间读取权威起点；预览与提交走同一处理路径。 |
-| 多控件共用协议与收发隔离 | [消息收发测试](../crates/roomserver/tests/delivery.rs) 在进程内模拟多连接，验证全房广播、队内投递与私有回执，并拒绝伪造身份或调用内部组件。[Godot 独立连接测试](../client/godot/tests/room_link.gd) 在不加载绘图适配器的前提下，通过同一入口向真实 Wasm 房间提交向量、文本与多字段对象。 |
+| 多控件共用协议与收发隔离 | [投递测试](../crates/roomserver/tests/delivery.rs) 验证公告、队内标记和私有回复。[Godot 管道测试](../client/godot/tests/room_link.gd) 通过同一入口向真实 Wasm 房间提交向量、文本及多字段对象。 |
+| 多玩家共享一间房 | [TCP 回环测试](../experiments/wasm-room/tests/network.rs) 用四条连接分别核对队内通知、单发和全房广播，另覆盖半行输入、旧句柄失效、同名重接、定时广播超额后的断连清理和无人在线时的推进。[限额测试](../crates/roomserver/tests/limits.rs) 复核单行、整步和积压三个上限。 |
+| 局内授权与规则生效 | [权限测试](../crates/roomserver/tests/permissions.rs) 用同一策略验证不同房间身份、房主交接、命令与设置入口、禁止自我授权及整项拒绝。[双连接测试](../client/godot/tests/shared_link.gd) 在真实 Godot 连接上核对回执、通知、规则刷新和过期请求的顺序。 |
 | 按字段限定状态访问 | [Wasm 装配测试](../experiments/wasm-room/tests/bundles.rs) 将同一份模块二进制分别绑定至两个不同状态字段，同时验证无状态输入组件在三种不同状态声明的房间中复用。[ABI 异常测试](../experiments/wasm-room/tests/abi.rs) 验证拒绝越权写入与跨字段整体回滚。 |
-| 脱离表达式的跨语言装配 | [Wasm 房间实验](../experiments/wasm-room/README.md) 仅通过声明装配 C 写入模块、Haskell 命令模块与独立定时任务。[标准输入输出测试](../experiments/wasm-room/tests/stdio.rs) 通过真实子进程验证无输入推进；[字节流测试](../experiments/wasm-host/tests/byte_route.rs) 另行验证非 JSON 原始字节路由。 |
-| 文件变更隔离与代码回收 | [Wasm 装配测试](../experiments/wasm-room/tests/bundles.rs) 覆盖同名新旧房间隔离、默认项升级、锁定快照恢复、缺件报错与缓存命中复核。[Wasm 宿主测试](../experiments/wasm-host/src/tests.rs) 通过弱引用验证仅回收已无绑定与房间引用的已编译代码。 |
+| 脱离表达式的跨语言装配 | [独立组件实验](../experiments/wasm-room/standalone/README.md) 仅用现有宿主和示例包验证 C 版命令替换。[双连接测试](../client/godot/tests/shared_link.gd) 在同一客户端上分别使用 Haskell 的 `/swap` 和替换后新增的 `/negate`。[字节流测试](../experiments/wasm-host/tests/byte_route.rs) 另行验证非 JSON 数据。 |
+| 父组件私有依赖 | [平移测试](../experiments/wasm-room/tests/private_calls.rs) 让 Haskell 父组件按位移决定调用哪份 C 实现、是否跳过或复用某个绑定。子组件失败、父组件恢复后拒绝或另一个状态字段碰巧同值时均保持整步回滚。 |
+| 文件变更隔离与代码回收 | [装配测试](../experiments/wasm-room/tests/bundles.rs) 覆盖新旧房间隔离、默认项升级、缺件报错与缓存命中复核。[离线复原](../experiments/wasm-room/tests/private_calls.rs) 移走源文件，另启进程凭实际选中的 Wasm 与展开后的锁开房。活动房间持有的私有依赖不会被手动回收。 |
 
-执行 `python3 tools/check-isolation.py` 可独立复核公共三包；附加 `--wasm` 可在仅保留公共三包、`wasm-host` 与 `wasm-room` 的临时源码树中重建并运行跨语言替换测试。其余验证命令见 [项目首页](../README.md)。需要注意，根工作区测试通过仅代表公共层绿灯；若环境中未编译 Wasm 模块（guest）、缺少图形显示环境或未连接真机，报告验证结果时须明确标出未执行项。
+在仓库根目录执行 `python3 tools/check-isolation.py` 独立复核公共三包。`--wasm` 加入跨语言房间和本机回环测试。`--godot` 还会在不含绘图与桥接代码的临时项目内核对客户端。具体环境和命令见[项目首页](../README.md)。完整对局、移动端真机和远端部署需分别验收。
 
 ## 保留作为对照的实验
 
@@ -38,12 +41,12 @@
 
 ## 后续推进顺序
 
-1. **以异构真实模块检验接口**：引入不同用途的真实组件，验证替换单个实现时改动能否收敛在局部；确需新增能力时，以实际调用方证明其应归属内部函数、可替换依赖、公开动作还是宿主定时任务。
-2. **补齐运行期边界与错误处理**：原生实验已验证多控件共用协议，Wasm 实验已验证按字段限制状态访问；下一步需继续完善宿主侧的错误处理、断连清理与资源上限控制。[ADR 0006](decisions/0006-wasm-modules.md) 确立了 Wasm 交付边界，当前实验试用的具体 ABI 仍可按实测反馈调整。
+1. **继续按实际调用方校验边界。** 已有三种组合可用来对照，分别是进程内直接调用、声明串联和 Wasm 私有子调用。新增组件时先判断能否在现有接口内完成局部替换。一般化的接口层级、正式 ABI 和分仓方式仍待定。
+2. **区分本地验证与对外托管。** [本机测量](../experiments/wasm-room/README.md#代码缓存与实例复用)支持在同一进程里复用已验证的装配。离线目录另行解决跨进程搬移。下一步可按实际负载判断是否需要磁盘缓存。公开托管还需要独立验证身份来源、执行配额、隔离与失败恢复。
 3. **推进正式数学模块与完整对局验收**：对照完整语法覆盖、错误定位、数值语义及目标设备开销，再敲定正式默认解析器与求值器选型。在继续扩展图形客户端与完整对局玩法前，需先定义涵盖加入房间、规则生效、对局状态演化与退出的完整验收场景。
 
 ## 原型之后的验证议题
 
 - **模块转接与纯声明式边界**：借助存在真实表示差异的调用方验证 [ADR 0004（显式转接模块）](decisions/0004-adapters.md) 的必要性；借助房间独有计分或局内行为验证 [ADR 0005（纯声明式 Core）](decisions/0005-declarative-core.md) 是否足够表达。两项均保持提案状态。
 - **锁定清单与缓存策略**：基于可重复基准测量确定依赖锁定格式、磁盘预编译缓存及代码复用粒度；独立交付的 Wasm 模块与进程内辅助函数可采用不同策略。
-- **联机能力与安全隔离**：多人并发会话、身份与授权校验、事件归属、远端直连、大厅房间发现、GW1/GW2 兼容层及对局回放需分项验收；在开放第三方可执行模块上传前，必须完成沙箱隔离与资源配额验证。
+- **联机能力与隔离。** 现有回环实验从宿主已确认的身份开始。远端认证、断线补发、大厅房间发现、兼容层及回放需分项验收。上传不可信模块前仍须专项验证运行时隔离与配额。

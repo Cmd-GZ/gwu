@@ -319,7 +319,13 @@ fn a_stateless_form_is_reusable_alone_and_before_a_scoped_writer() -> Result<(),
 fn field_diagnostics_do_not_depend_on_unrelated_action_order() -> Result<(), String> {
     let dir = Directory::copy();
     let mut catalog = dir.read("catalog.json");
-    let mut alias = catalog["modules"][0].clone();
+    let mut alias = catalog["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "store")
+        .unwrap()
+        .clone();
     alias["id"] = json!("store [a]");
     catalog["modules"].as_array_mut().unwrap().push(alias);
     dir.write("catalog.json", &catalog);
@@ -377,7 +383,13 @@ fn a_new_default_and_an_in_place_replacement_cannot_rebind_an_open_room_or_lock(
     let mut a = join(&first, "a");
     let original = dir.read("catalog.json");
     let mut changed = original.clone();
-    changed["defaults"][0]["module"] = json!("back");
+    // 仅重排目录不能改变已展开的依赖，改动对应槽的默认值才应切换实现。
+    for key in ["defaults", "modules"] {
+        changed[key].as_array_mut().unwrap().reverse();
+    }
+    dir.write("catalog.json", &changed);
+    assert_eq!(load(&mut cache)?.snapshot(), first.snapshot());
+    demo::select_default(&mut changed, "motion", "back");
     dir.write("catalog.json", &changed);
     let mut b = join(&load(&mut cache)?, "b");
     assert_eq!(cache.len(), 4);

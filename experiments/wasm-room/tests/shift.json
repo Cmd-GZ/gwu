@@ -1,0 +1,15 @@
+{
+  "id": "move",
+  "input": "point/v1",
+  "output": "vec2i/v1",
+  "preview": true,
+  "steps": [
+    {
+      "module": "shift",
+      "uses": {
+        "x": { "module": "advance" },
+        "y": { "default": "vertical" }
+      }
+    }
+  ]
+}

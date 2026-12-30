@@ -3,7 +3,7 @@
 module Swap where
 
 import Buffer (runUtf8)
-import Coordinates (coordinate)
+import Coordinates (vector)
 import qualified Data.Text as T
 import Foreign (Ptr, Word8)
 
@@ -17,12 +17,6 @@ describe = runUtf8 65536 $ \option text ->
                \\"input\":\"command/v1\",\"output\":\"vec2i/v1\",\"preview\":true,\
                \\"meta\":{\"commands\":[\"/swap\"]}}"
     else Left "invalid vec2i/v1 initial state"
-
-vector :: T.Text -> Maybe (Int, Int)
-vector text = do
-  pair <- T.stripPrefix "[" text >>= T.stripSuffix "]"
-  [a, b] <- pure (T.splitOn "," pair)
-  (,) <$> coordinate a <*> coordinate b
 
 -- 合法状态只含 ASCII。命令步只输出转换后的载荷，状态写入由后续步骤负责。
 apply :: Ptr Word8 -> Int -> Int -> Int -> IO Int
