@@ -255,6 +255,27 @@ mod tests {
     }
 
     #[test]
+    fn integer_zero_does_not_change_signed_floats_exponents_or_text() {
+        let text = br#"{"type":"submit","action":"a","payload":{
+            "-0":[-0, -0 , -0.0, -0e-0, 1e-0, -0.5, "\"[-0, -0]"], "last":-0}}"#;
+        let Request::Submit { payload, .. } = decode(text).unwrap() else {
+            unreachable!()
+        };
+        let numbers = &payload["-0"];
+        for value in [&numbers[0], &numbers[1], &payload["last"]] {
+            assert_eq!(value.as_i64(), Some(0));
+        }
+        for value in [&numbers[2], &numbers[3]] {
+            assert!(value.is_f64());
+            assert_eq!(value.as_f64().unwrap().to_bits(), (-0.0_f64).to_bits());
+        }
+        assert_eq!(numbers[4], 1.0);
+        assert_eq!(numbers[5], -0.5);
+        assert_eq!(numbers[6], "\"[-0, -0]");
+        assert!(decode::<serde_json::Value>(br#"{"x":-00}"#).is_err());
+    }
+
+    #[test]
     fn number_boundaries_do_not_turn_distinct_inputs_into_the_same_value() {
         let read = |n: &str| {
             let msg = format!(r#"{{"type":"submit","action":"a","payload":{{"arg":[{n}]}}}}"#);

@@ -78,10 +78,14 @@ impl Routing<Settings> for GuestAccess {
         if ctx.actor != current.owner && !allowed {
             return Err("无权修改".into());
         }
-        if current.owner != next.owner && !ctx.members().any(|id| id == next.owner) {
-            return Err("新房主尚未加入".into());
-        }
         let mut plan = Plan::reply(patch);
+        if current.owner != next.owner {
+            if !ctx.members().any(|id| id == next.owner) {
+                return Err("新房主尚未加入".into());
+            }
+            // 交接这一步不能因清单挤满队列而丢掉新房主。之后离线则为其可信身份保留角色。
+            plan.require_enqueue.push(next.owner.clone());
+        }
         plan.rules = Some(Ruleset::only(if next.commands {
             &["panel", "chat"]
         } else {
@@ -101,6 +105,10 @@ struct Game {
 
 impl Game {
     fn new(name: &str, owner: &str, access: GuestAccess) -> Self {
+        Self::with_limits(name, owner, access, Limits::default())
+    }
+
+    fn with_limits(name: &str, owner: &str, access: GuestAccess, limits: Limits) -> Self {
         let mut modules = Registry::default();
         let panel = Interface::new("patch/v1", "patch/v1").with_preview();
         let chat = Interface::new("text/v1", "patch/v1").with_preview();
@@ -123,7 +131,7 @@ impl Game {
             commands: true,
         };
         let room = modules.open(&core, &Ruleset::all(&core), initial).unwrap();
-        let mut host = Shared::new(name, room, access, Limits::default()).unwrap();
+        let mut host = Shared::new(name, room, access, limits).unwrap();
         let peers = ["alice", "bob"].map(|id| {
             let link = host.connect(id).unwrap();
             let join = json!({"type":"join","room":name});
@@ -186,6 +194,54 @@ impl Game {
             "{reply:?}"
         );
     }
+}
+
+#[test]
+fn handoff_requires_space_for_the_new_owners_refresh() {
+    let limits = Limits {
+        line_bytes: 400,
+        backlog_bytes: 400,
+        ..Limits::default()
+    };
+    let mut game = Game::with_limits("r", "alice", GuestAccess::None, limits);
+    let alice = &game.peers[ALICE];
+    let bob = &game.peers[BOB];
+    for _ in 0..7 {
+        game.host
+            .receive(bob, Incoming::parse(br#"{"type":"rooms"}"#))
+            .unwrap();
+    }
+    let transfer = br#"{"type":"submit","action":"panel","payload":{"owner":"bob","seconds":20}}"#;
+    game.host.receive(alice, Incoming::parse(transfer)).unwrap();
+    let rejected: Reply = decode(&game.host.pop(alice).unwrap()).unwrap();
+    assert!(matches!(rejected, Reply::Rejected { reason } if reason.contains("队列")));
+    assert_eq!(game.host.room().state().owner, "alice");
+    assert_eq!(game.host.room().state().seconds, 60);
+    assert!(game.host.connected(bob));
+    for _ in 0..7 {
+        assert!(matches!(
+            decode::<Reply>(&game.host.pop(bob).unwrap()).unwrap(),
+            Reply::Rooms { .. }
+        ));
+    }
+    assert!(game.host.pop(alice).is_none() && game.host.pop(bob).is_none());
+
+    game.submit(ALICE, "panel", json!({"owner":"bob","seconds":20}), 1);
+    let old = game.peers[BOB].clone();
+    game.host.disconnect(&old);
+    game.reject(ALICE, "panel", json!({"owner":"alice"}), "无权");
+    let new = game.host.connect("bob").unwrap();
+    game.host
+        .receive(&new, Incoming::parse(br#"{"type":"join","room":"r"}"#))
+        .unwrap();
+    let Reply::Joined { actions, .. } = decode(&game.host.pop(&new).unwrap()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(actions[0].meta, json!({"owner":"bob","seconds":20}));
+    assert!(game.host.receive(&old, Incoming::parse(transfer)).is_err());
+    game.host.disconnect(&old);
+    game.peers[BOB] = new;
+    game.submit(BOB, "chat", json!("/time 30"), 2);
 }
 
 #[test]

@@ -41,10 +41,80 @@ class Scripted:
 		return true
 
 	func poll() -> String:
-		return "" if incoming.is_empty() else JSON.stringify(incoming.pop_front())
+		if incoming.is_empty():
+			return ""
+		var line = incoming.pop_front()
+		return line if line is String else JSON.stringify(line)
 
 	func close() -> void:
 		incoming.clear()
+
+
+func _check_json() -> bool:
+	# 用原始行保留转义、重复键和极小数的十进制表示。
+	var channel := Scripted.new()
+	var conn := Link.new()
+	root.add_child(conn)
+	var seen := []
+	conn.answered.connect(func(_request, reply): seen.append(reply.payload))
+	conn.failed.connect(func(reason): seen.append(reason))
+	var hello := [
+		'{"type":"rooms","rooms":["r"]}',
+		'{"type":"joined","room":"r","actions":[{"id":"a","input":"i","output":"o","preview":true}]}',
+	]
+	conn.start(channel)
+	channel.incoming = hello.duplicate()
+	conn._process(0)
+	conn.send_action("a", 1, true)
+	channel.incoming = [
+		r'{"type":"preview","action":"a","payload":{"a\\u0000b":"x:\"5e-324\"","a�b":2,"rest":[true,false,null],"n":[1.0,1e-308,2.2250738585072014e-308,5e-324,-5e-324,1e-320,0.000010000000000001,0.000010000000000002,0.00001,-0.0,5e-324]}}',
+	]
+	conn._process(0)
+	if (seen.size() != 1 or not seen[0] is Dictionary or seen[0].get(r"a\u0000b") != 'x:"5e-324"'
+			or seen[0].get("a�b") != 2 or not seen[0].get("n") is Array):
+		push_error("字面转义、非零字符或数字列表丢失 " + str(seen))
+		return false
+	var bits := []
+	var bytes := PackedByteArray()
+	bytes.resize(8)
+	for number in seen[0].n:
+		bytes.encode_double(0, number)
+		bytes.reverse()
+		bits.append(bytes.hex_encode())
+	if bits != ["3ff0000000000000", "000730d67819e8d2", "0010000000000000",
+			"0000000000000001", "8000000000000001", "00000000000007e8",
+			"3ee4f8b588e36b3f", "3ee4f8b588e36d8d", "3ee4f8b588e368f1",
+			"8000000000000000", "0000000000000001"]:
+		push_error("房间数值静默变化 " + str(bits))
+		return false
+	var invalid := {
+		'{"type":"accepted","room":1,"action":"a","id":1,"payload":1}': "标识",
+		'{"type":"accepted","room":"r","action":[],"id":1,"payload":1}': "标识",
+		'{"type":"preview","action":1,"payload":1}': "标识",
+		'{"type":"notice","room":false,"action":"a","id":1,"payload":1}': "标识",
+		'{"type":"joined","room":{},"actions":[]}': "标识",
+		r'{"type":"accepted","room":"r","action":"a","id":1,"\u0069d":2,"payload":1}': "重复",
+		r'{"type":"accepted","room":"r","action":"a","id":1,"payload":[{"a":1,"a":2}]}': "重复",
+		r'{"type":"accepted","room":"r","action":"a","id":1,"payload":{"a\u0000b":1,"a�b":2}}': "NUL",
+		r'{"type":"accepted","room":"r","action":"a","id":1,"payload":"a\\\u0000b"}': "NUL",
+		'{"type":"accepted","room":"r","action":"a","id":1,"payload":1e309}': "数值",
+		'{"type":"accepted","room":"r","action":"a","id":1,"payload":1e-400}': "数值",
+	}
+	for bad in invalid:
+		seen.clear()
+		conn.start(channel)
+		channel.incoming = hello.duplicate()
+		conn._process(0)
+		conn.send_action("a", 1)
+		conn.send_action("a", 2)
+		channel.incoming = [bad, '{"type":"accepted","room":"r","action":"a","id":2,"payload":2}']
+		conn._process(0)
+		if (seen.size() != 1 or not seen[0] is String or invalid[bad] not in seen[0]
+				or not conn.pending.is_empty() or not channel.incoming.is_empty()):
+			push_error("异常响应未终止连接 " + str(bad) + " " + str(seen))
+			return false
+	conn.queue_free()
+	return true
 
 
 func _check_streams() -> bool:
@@ -210,7 +280,7 @@ func _answered(request: Dictionary, reply: Dictionary) -> void:
 
 
 func _run() -> void:
-	if not _check_streams() or not _check_notices():
+	if not _check_json() or not _check_streams() or not _check_notices():
 		quit(1)
 		return
 	var args := OS.get_cmdline_user_args()

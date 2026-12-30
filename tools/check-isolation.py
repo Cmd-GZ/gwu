@@ -114,7 +114,7 @@ def with_godot(tree, env):
     project = tree / "link"
     project.mkdir()
     (project / "project.godot").write_text("config_version=5\n", encoding="utf-8")
-    for name in ("local_link.gd", "tests/room_link.gd", "tests/shared_link.gd"):
+    for name in ("local_link.gd", "response_json.gd", "tests/room_link.gd", "tests/shared_link.gd"):
         shutil.copy2(ROOT / "client/godot" / name, project)
     # 测试项目的日志、导入缓存和用户配置全部随隔离目录移除。
     godot_env = {**env, "HOME": str(tree)}

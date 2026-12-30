@@ -15,7 +15,7 @@ use gwu_roomserver::Incoming;
 use gwu_wasm_host::Cache;
 use gwu_wasm_room::Bundle;
 
-const USAGE: &str = "用法为 gwu-wasm-room [--locked 文件] (check 目录 | lock 目录 | export 目录 新目录 | stdio 目录 房间名 [每拍毫秒数])";
+const USAGE: &str = "用法为 gwu-wasm-room [--locked 文件] (check 目录 | lock 目录 [--output 文件] | export 目录 新目录 | stdio 目录 房间名 [每拍毫秒数])";
 
 fn serve(bundle: &Bundle, room: &OsStr, interval: Option<&OsStr>) -> Result<(), String> {
     let mut session = bundle.open(room.to_str().ok_or("房间名需要 UTF-8")?)?;
@@ -55,9 +55,9 @@ fn serve(bundle: &Bundle, room: &OsStr, interval: Option<&OsStr>) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
-fn output(line: &str) -> Result<(), String> {
+fn output(text: &str) -> Result<(), String> {
     let mut out = io::stdout().lock();
-    writeln!(out, "{line}")
+    out.write_all(text.as_bytes())
         .and_then(|()| out.flush())
         .map_err(|e| format!("写入标准输出失败，{e}"))
 }
@@ -77,16 +77,27 @@ fn run() -> Result<(), String> {
         (Some("check"), []) => {
             load()?;
             output(&format!(
-                "已校验整个房间，编译了 {} 份不同的 Wasm 代码",
+                "已校验整个房间，编译了 {} 份不同的 Wasm 代码\n",
                 cache.len()
             ))?;
         }
         (Some("lock"), []) => output(load()?.snapshot())?,
+        (Some("lock"), [flag, destination]) if flag == "--output" => {
+            let target = Path::new(destination);
+            let bundle = load()?;
+            if let Some(input) = lock
+                && let Ok(path) = target.canonicalize()
+                && input.canonicalize().is_ok_and(|source| source == path)
+            {
+                return Err(format!("不能覆盖 --locked 输入文件 {}", target.display()));
+            }
+            bundle.save_lock(Path::new(root), target, &mut cache)?;
+        }
         (Some("export"), [destination]) => {
             let target = Path::new(destination);
             load()?.export(Path::new(root), target, &mut cache)?;
             output(&format!(
-                "已复核离线装配 {}",
+                "已复核离线装配 {}\n",
                 target.join("room.lock.json").display()
             ))?;
         }

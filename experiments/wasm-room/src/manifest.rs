@@ -1,5 +1,6 @@
 //! 作者声明动作和任务，部署方给出模块目录与默认选择。锁定后只消费已选文件。
 mod export;
+mod save;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -126,10 +127,27 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn read(path: &Path) -> Result<Self, String> {
+        let bytes = artifact::read(path, MAX_LOCK)?;
+        let snapshot: Self =
+            json::decode(&bytes).map_err(|e| format!("{}，{e}", path.display()))?;
+        if snapshot.version != 1 {
+            return Err("不支持该锁定清单版本".into());
+        }
+        Ok(snapshot)
+    }
+
     fn text(&self) -> Result<String, String> {
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        if text.len() + 1 > MAX_LOCK {
+        let mut text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        if text.len() > MAX_LOCK {
+            text = serde_json::to_string(self).map_err(|e| e.to_string())?;
+        }
+        if text.len() > MAX_LOCK {
             return Err("展开后的锁定清单超过 1 MiB".into());
+        }
+        // 文件和标准输出写同一份字节。恰好达到上限时省略末尾换行。
+        if text.len() < MAX_LOCK {
+            text.push('\n');
         }
         // 锁文件比作者声明多一层对象。导出前也要通过实际恢复时的嵌套深度限制。
         json::decode::<Snapshot>(text.as_bytes())
@@ -149,13 +167,7 @@ fn document<T: DeserializeOwned>(inputs: &mut artifact::Files, name: &str) -> Re
 
 fn read(inputs: &mut artifact::Files, lock: Option<&Path>) -> Result<(Snapshot, Defaults), String> {
     if let Some(path) = lock {
-        let bytes = artifact::read(path, MAX_LOCK)?;
-        let snapshot: Snapshot =
-            json::decode(&bytes).map_err(|e| format!("{}，{e}", path.display()))?;
-        if snapshot.version != 1 {
-            return Err("不支持该锁定清单版本".into());
-        }
-        return Ok((snapshot, Defaults::new()));
+        return Ok((Snapshot::read(path)?, Defaults::new()));
     }
     let core = document(inputs, "core.json")?;
     let catalog: Catalog = document(inputs, "catalog.json")?;
@@ -276,7 +288,9 @@ impl Loader<'_> {
         // 同一个实现可以在不同位置拥有不同的私有绑定。只共享编译代码。
         let mut select = |item: &mut Selection, path: &str| -> Result<String, String> {
             let binding = self.bind(item, path, 1)?;
-            binding.register(registry, self.count)
+            binding
+                .register(registry, self.count)
+                .map_err(|e| format!("{path}，{e}"))
         };
         let mut routes = Vec::new();
         for action in actions {

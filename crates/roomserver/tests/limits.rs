@@ -45,6 +45,8 @@ impl Routing<u64> for Echo {
                 plan.notices = vec![("a".into(), json!(1)), ("offline".into(), json!(2))]
             }
             Some("duplicate") => plan.notices = vec![("a".into(), json!(1)); 2],
+            Some("offline") => plan.require_enqueue.push("offline".into()),
+            Some("unaddressed") => plan.require_enqueue.push("b".into()),
             _ => {
                 plan.notices = ctx
                     .members()
@@ -112,6 +114,8 @@ fn malformed_or_oversized_output_discards_the_entire_transaction() {
         ("grow", "单条"),
         ("bad", "未加入"),
         ("duplicate", "重复"),
+        ("offline", "未加入"),
+        ("unaddressed", "未向"),
         ("deep", "无法读回"),
         (&"x".repeat(220), "整步"),
         ("error", "过长"),
@@ -132,6 +136,98 @@ fn malformed_or_oversized_output_discards_the_entire_transaction() {
     for c in [&a, &b] {
         assert!(matches!(read(&mut host, c), Reply::Notice { id: 1, .. }));
     }
+}
+
+#[test]
+fn only_actual_recipients_make_a_tick_subject_to_event_size_limits() -> Result<(), String> {
+    let mut host = make(Limits {
+        line_bytes: 256,
+        ..small()
+    })?;
+    // 清单能发，更新消息过大。无接收者时状态和时钟仍应演化。
+    host.tick()?;
+    let a = host.connect("a")?;
+    host.tick()?;
+    assert!(host.pop(&a).is_none());
+    host.receive(&a, Incoming::parse(br#"{"type":"join","room":"r"}"#))?;
+    let Reply::Joined { actions, .. } = read(&mut host, &a) else {
+        panic!()
+    };
+    assert_eq!(actions[0].meta, "mm");
+    assert!(host.tick().unwrap_err().contains("单条"));
+    assert!(host.pop(&a).is_none());
+    assert_eq!((host.room().clock(), *host.room().state()), (2, 2));
+    host.disconnect(&a);
+    host.tick()?;
+    assert_eq!((host.room().clock(), *host.room().state()), (3, 3));
+    Ok(())
+}
+
+#[test]
+fn revealing_an_invalid_public_format_rejects_the_whole_rule_change() -> Result<(), String> {
+    struct Gate;
+    impl Routing<u64> for Gate {
+        fn public_formats(
+            &self,
+            action: &str,
+            input: String,
+            output: String,
+        ) -> Result<(String, String), String> {
+            match action {
+                "missing" => Err("缺少对应格式".into()),
+                "empty" => Ok((input, " ".into())),
+                _ => Ok((input, output)),
+            }
+        }
+        fn plan(&self, _: &Context, _: &u64, _: &u64, result: Value) -> Result<Plan, String> {
+            let mut plan = Plan::reply(Value::Null);
+            if let Some(action) = result.as_str() {
+                plan.rules = Some(Ruleset::only(&[action]));
+            }
+            Ok(plan)
+        }
+    }
+    let mut registry = Registry::default();
+    let fmt = Interface::new("v1", "v1").with_preview();
+    registry.register("echo", fmt.clone(), || Ok(Echo))?;
+    let core = Core::new(
+        "gate",
+        ["enable", "empty", "missing"]
+            .map(|id| Route::new(id, "echo", fmt.clone()))
+            .into(),
+    );
+    let open = |rules: &Ruleset| {
+        Shared::new(
+            "r",
+            registry.open(&core, rules, 0)?,
+            Gate,
+            Limits::default(),
+        )
+    };
+    assert!(open(&Ruleset::all(&core)).is_err());
+    let mut host = open(&Ruleset::only(&["enable"]))?;
+    let a = host.connect("a")?;
+    host.receive(&a, Incoming::parse(br#"{"type":"join","room":"r"}"#))?;
+    host.pop(&a).unwrap();
+    for action in ["empty", "missing"] {
+        for kind in ["preview", "submit"] {
+            let msg = json!({"type":kind,"action":"enable","payload":action});
+            host.receive(&a, Incoming::parse(msg.to_string().as_bytes()))?;
+            let reply: Reply = decode(&host.pop(&a).unwrap()).unwrap();
+            assert!(matches!(reply,Reply::Rejected{reason} if reason.contains(action)));
+            assert!(host.pop(&a).is_none());
+            assert_eq!(*host.room().state(), 0);
+        }
+    }
+    host.receive(
+        &a,
+        Incoming::parse(br#"{"type":"submit","action":"enable","payload":null}"#),
+    )?;
+    assert!(matches!(
+        decode::<Reply>(&host.pop(&a).unwrap()).unwrap(),
+        Reply::Accepted { id: 1, .. }
+    ));
+    Ok(())
 }
 
 #[test]

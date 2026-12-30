@@ -42,14 +42,14 @@ impl<'a, S> Session<'a, S> {
         self.joined = false;
     }
 
-    fn description(&self) -> Reply {
-        description(&self.name, self.room.offers(), self.room.streams())
+    fn description(&self) -> Result<Reply, String> {
+        description::<S>(&self.name, self.room.offers(), self.room.streams(), &Direct)
     }
 
     /// 由宿主切换。已加入的连接同时得到新的动作清单。
     pub fn set_rules(&mut self, rules: &Ruleset) -> Result<Option<Reply>, String> {
         self.room.set_rules_checked(rules, |candidate| {
-            let reply = readable(candidate_description(&self.name, candidate))?;
+            let reply = readable(candidate_description(&self.name, candidate, &Direct)?)?;
             Ok(self.joined.then_some(reply))
         })
     }
@@ -63,7 +63,7 @@ impl<'a, S> Session<'a, S> {
                 if room != self.name {
                     return Err(format!("找不到房间「{room}」"));
                 }
-                let reply = readable(self.description())?;
+                let reply = readable(self.description()?)?;
                 self.joined = true;
                 Ok(reply)
             }
@@ -77,7 +77,7 @@ impl<'a, S> Session<'a, S> {
                 |_| Ok(payload),
                 |candidate, receipt| {
                     if candidate.has_write() {
-                        readable(candidate_description(&self.name, candidate))?;
+                        readable(candidate_description(&self.name, candidate, &Direct)?)?;
                     }
                     readable(Reply::Accepted {
                         room: self.name.clone(),
@@ -99,7 +99,7 @@ impl<'a, S> Session<'a, S> {
     pub fn tick(&mut self) -> Result<Vec<Reply>, String> {
         self.room.tick_checked(|candidate, events| {
             if candidate.has_write() {
-                readable(candidate_description(&self.name, candidate))?;
+                readable(candidate_description(&self.name, candidate, &Direct)?)?;
             }
             if !self.joined {
                 return Ok(Vec::new());
@@ -126,32 +126,45 @@ fn readable(reply: Reply) -> Result<Reply, String> {
     Ok(reply)
 }
 
-fn candidate_description<S>(name: &str, candidate: &Candidate<S, Value>) -> Reply {
-    description(name, candidate.offers(), candidate.streams())
+fn candidate_description<S>(
+    name: &str,
+    candidate: &Candidate<S, Value>,
+    routing: &impl Routing<S>,
+) -> Result<Reply, String> {
+    description(name, candidate.offers(), candidate.streams(), routing)
 }
 
-fn description<'a>(
+fn description<'a, S>(
     name: &str,
     offers: Vec<gwu_framework::Offer<Value>>,
     streams: impl Iterator<Item = &'a gwu_framework::Stream>,
-) -> Reply {
-    Reply::Joined {
+    routing: &impl Routing<S>,
+) -> Result<Reply, String> {
+    let mut actions = Vec::with_capacity(offers.len());
+    for offer in offers {
+        let interface = offer.interface;
+        let (input, output) = routing
+            .public_formats(&offer.id, interface.input, interface.output)
+            .map_err(|e| format!("动作「{}」公开格式无效，{e}", offer.id))?;
+        if input.trim().is_empty() || output.trim().is_empty() {
+            return Err(format!("动作「{}」缺少公开输入或回执格式", offer.id));
+        }
+        actions.push(Offer {
+            id: offer.id,
+            input,
+            output,
+            preview: interface.preview,
+            meta: offer.meta.unwrap_or(Value::Null),
+        });
+    }
+    Ok(Reply::Joined {
         room: name.to_owned(),
-        actions: offers
-            .into_iter()
-            .map(|o| Offer {
-                id: o.id,
-                input: o.interface.input,
-                output: o.interface.output,
-                preview: o.interface.preview,
-                meta: o.meta.unwrap_or(Value::Null),
-            })
-            .collect(),
+        actions,
         streams: streams
             .map(|s| gwu_protocol::Stream {
                 id: s.id.clone(),
                 output: s.output.clone(),
             })
             .collect(),
-    }
+    })
 }

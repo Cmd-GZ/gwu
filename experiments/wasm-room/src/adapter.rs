@@ -24,6 +24,7 @@ const MAX_CALLS: usize = 32;
 enum Descriptor {
     Step {
         abi: String,
+        #[serde(default, deserialize_with = "state_format")]
         state: Option<String>,
         input: String,
         output: String,
@@ -36,9 +37,17 @@ enum Descriptor {
     },
     Task {
         abi: String,
+        #[serde(default, deserialize_with = "state_format")]
         state: Option<String>,
         output: Option<String>,
     },
+}
+
+// 组件声明的 state 指定格式名，只有省略时才表示无状态。
+fn state_format<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some).map_err(|e| {
+        serde::de::Error::custom(format!("state 应为格式字符串，无状态组件须省略此项，{e}"))
+    })
 }
 
 #[derive(Deserialize)]

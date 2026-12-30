@@ -102,6 +102,22 @@ fn extracting_builtins_preserves_the_conversation_and_room_state() -> Result<(),
     ] {
         send(&mut local, &mut wasm, msg);
     }
+    // 直接发送原始行。经 json! 宏或中间浮点值转一圈就无法区分这两种拼写。
+    let zero = br#"{"type":"preview","action":"set","payload":[-0,7]}"#;
+    let float = br#"{"type":"preview","action":"set","payload":[-0.0,7]}"#;
+    for reply in [local.exchange(zero), wasm.exchange(zero)] {
+        assert_eq!(
+            reply,
+            Reply::Preview {
+                action: "set".into(),
+                payload: json!([0, 7])
+            }
+        );
+    }
+    for reply in [local.exchange(float), wasm.exchange(float)] {
+        assert!(matches!(reply, Reply::Rejected { .. }));
+    }
+    compare(&local, &wasm);
     for point in [
         json!([2, -3]),
         json!([1.0, 2]),

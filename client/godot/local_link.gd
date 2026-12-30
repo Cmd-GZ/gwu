@@ -7,6 +7,7 @@ signal notified(notice: Dictionary)
 signal updated(event: Dictionary)
 signal failed(reason: String)
 var pending: Array[Dictionary] = []
+var _decoder := preload("res://response_json.gd").new()
 var _connection: Object
 var _room := ""
 var _actions := {}
@@ -45,8 +46,11 @@ func _process(_delta: float) -> void:
 		var text: String = _connection.poll()
 		if text.is_empty():
 			return
-		var reply = JSON.parse_string(text)
-		if not reply is Dictionary or not reply.get("type") is String:
+		var reply = _decoder.decode(text)
+		if reply is String:
+			_fail(reply)
+			return
+		if not reply.get("type") is String:
 			_fail("无法读取房间响应")
 			return
 		_dispatch(reply)
@@ -58,6 +62,11 @@ static func _valid_id(id: Variant) -> bool:
 
 
 func _dispatch(reply: Dictionary) -> void:
+	# 外层类型先于配对校验。不能在弹出待答请求后才用不同类型的值作比较。
+	if (reply.type in ["accepted", "notice", "update", "joined"] and not reply.get("room") is String
+			or reply.type in ["accepted", "notice", "preview"] and not reply.get("action") is String):
+		_fail("无法读取房间或动作标识")
+		return
 	var previous := _accepted_action
 	_accepted_action = ""
 	if reply.type == "joined" and not _room.is_empty():

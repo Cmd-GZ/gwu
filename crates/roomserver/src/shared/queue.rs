@@ -37,6 +37,14 @@ impl Peer {
         self.outbox.bytes -= line.len();
         Some(line)
     }
+
+    pub fn queued(&self) -> impl Iterator<Item = &[u8]> {
+        self.outbox.lines.iter().map(AsRef::as_ref)
+    }
+
+    fn fits(&self, bytes: usize, limits: Limits) -> bool {
+        bytes <= limits.backlog_bytes - self.outbox.bytes
+    }
 }
 
 struct BoundedLine {
@@ -111,15 +119,32 @@ impl Batch {
     }
 
     pub fn broadcast(&mut self, peers: &Peers, reply: Reply) -> Result<(), String> {
+        let mut joined = peers.values().filter(|p| p.joined).peekable();
+        if joined.peek().is_none() {
+            return Ok(());
+        }
         let line = self.encode(&reply)?;
-        for peer in peers.values().filter(|p| p.joined) {
+        for peer in joined {
             self.push(&peer.connection, line.clone())?;
         }
         Ok(())
     }
 
+    /// 已完成整步计费，仍在候选阶段。这里不预占队列，也不挪动以前的消息。
+    pub fn require_enqueue(&self, peers: &Peers, player: &str) -> Result<(), String> {
+        let peer = peers
+            .get(player)
+            .filter(|p| p.joined)
+            .ok_or("必要接收者未加入房间")?;
+        let bytes = self.per_peer.get(player).ok_or("未向必要接收者安排消息")?;
+        if !peer.fits(*bytes, self.limits) {
+            return Err("必要接收者的队列空间不足".into());
+        }
+        Ok(())
+    }
+
     /// 已提交的业务不能因某个写端积压而撤销。只让该连接失效并丢弃它的队列。
-    pub fn publish(self, peers: &mut Peers) {
+    pub fn publish(self, peers: &mut Peers) -> impl Iterator<Item = Connection> + use<> {
         for (to, line) in self.lines {
             let Some(peer) = peers.get_mut(to.player()) else {
                 continue;
@@ -127,13 +152,15 @@ impl Batch {
             if !peer.connection.same(&to) {
                 continue;
             }
-            let out = &mut peer.outbox;
-            if line.len() > self.limits.backlog_bytes - out.bytes {
+            if !peer.fits(line.len(), self.limits) {
                 peers.remove(to.player());
                 continue;
             }
+            let out = &mut peer.outbox;
             out.bytes += line.len();
             out.lines.push_back(line);
         }
+        // 复用计费表得到去重后的原连接，写出前仍须检查它是否已因积压失效。
+        self.per_peer.into_keys().map(Connection)
     }
 }

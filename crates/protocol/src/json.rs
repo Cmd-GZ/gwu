@@ -30,9 +30,38 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Record<T> {
 
 /// 读取一个顶层为对象的 JSON 文档，保留对重复字段的检查。
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
-    let record = serde_json::from_slice::<Record<T>>(bytes)?;
-    check_literals(bytes)?;
+    let input = integer_zero(bytes);
+    let record = serde_json::from_slice::<Record<T>>(&input)?;
+    check_literals(&input)?;
     Ok(record.0)
+}
+
+// serde_json 将整数写法 -0 读成 -0.0，导致整数接口拒收。只替换完整整数的
+// 负号，保留原字节位置。浮点数、指数部分和引号内的文字都不能变。
+fn integer_zero(bytes: &[u8]) -> Cow<'_, [u8]> {
+    let mut input = Cow::Borrowed(bytes);
+    if !bytes.contains(&b'-') {
+        return input;
+    }
+    let mut quoted = false;
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'"' => quoted = !quoted,
+            b'\\' if quoted => i += 1,
+            b'-' if !quoted
+                && i > 0
+                && b":[, \t\r\n".contains(&bytes[i - 1])
+                && bytes.get(i + 1) == Some(&b'0')
+                && bytes.get(i + 2).is_some_and(|b| b",]} \t\r\n".contains(b)) =>
+            {
+                input.to_mut()[i] = b' ';
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    input
 }
 
 // 先由 serde_json 验证完整文法，再从原文检查 Value 中已经无法识别的损失。

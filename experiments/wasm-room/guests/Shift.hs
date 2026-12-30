@@ -56,13 +56,18 @@ takePair prefix input = do
 
 resume :: Ptr Word8 -> Int -> Int -> Int -> IO Int
 resume = withPosition $ \state input -> do
-  ((x,y), afterOrigin) <- takePair "{\"context\":[" input
+  -- 宿主传入紧凑 JSON。回执可在 context 前或后，且必须与当前可见位置一致。
+  let (before, context) = T.breakOn "\"context\":" input
+  ((x,y), afterOrigin) <- takePair "\"context\":[" context
   ((dx,dy), afterStep) <- takePair "," afterOrigin
-  ((pending,fallback), rest) <- takePair "," afterStep
+  ((pending,fallback), after) <- takePair "," afterStep
   -- 允许同一轴改用加法或减法。只比较子组件回执会漏掉另一字段恰好同值的情况。
-  let moved = vector state `elem` [Just (x+dx, y+dy), Just (x-dx, y-dy)]
-  if rest == "]}" && fallback /= 0
-    then Right (call "x" state [0, fallback] [0, 0])
-    else if moved && rest == "],\"payload\":" <> state <> "}"
-      then Right (finishY state pending)
-      else Left "child result does not match vec2i/v1 state"
+  let position = vector state
+      moved = position `elem` [Just (x+dx, y+dy), Just (x-dx, y-dy)]
+      payload = "\"payload\":" <> state
+  case (before, after) of
+    ("{", "]}") | fallback /= 0 && position == Just (x,y) ->
+      Right (call "x" state [0, fallback] [0, 0])
+    ("{", _) | moved && after == "]," <> payload <> "}" -> Right (finishY state pending)
+    (_, "]}") | moved && before == "{" <> payload <> "," -> Right (finishY state pending)
+    _ -> Left "child result does not match vec2i/v1 state"

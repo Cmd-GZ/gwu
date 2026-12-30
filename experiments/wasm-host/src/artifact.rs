@@ -30,18 +30,14 @@ pub fn read(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-struct Content {
-    bytes: Vec<u8>,
-    digest: String,
-}
-
-/// 一次装配只读取同一文件一次。不同声明仍须各自通过大小与摘要检查。
+/// 一次装配按规范路径读取，按实际内容留存。不同声明仍须各自通过大小与摘要检查。
 /// 下一次装配使用新实例，重新检查磁盘。它与跨装配共享的编译缓存生命周期不同。
 pub struct Files {
     root: PathBuf,
     locked: bool,
     paths: BTreeMap<String, PathBuf>,
-    contents: BTreeMap<PathBuf, Content>,
+    digests: BTreeMap<PathBuf, String>,
+    contents: BTreeMap<String, Vec<u8>>,
 }
 
 impl Files {
@@ -53,6 +49,7 @@ impl Files {
             root,
             locked,
             paths: BTreeMap::new(),
+            digests: BTreeMap::new(),
             contents: BTreeMap::new(),
         })
     }
@@ -83,26 +80,37 @@ impl Files {
                 entry.insert(path)
             }
         };
-        let data = match self.contents.entry(path.clone()) {
+        let digest = match self.digests.entry(path.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
+                // 即使声明给出了已知摘要，新路径也必须实际读取并核对。
                 let bytes = read(path, limit)?;
                 let digest = format!("{:x}", Sha256::digest(&bytes));
-                entry.insert(Content { bytes, digest })
+                match self.contents.entry(digest.clone()) {
+                    Entry::Vacant(content) => {
+                        content.insert(bytes);
+                    }
+                    Entry::Occupied(content) if *content.get() != bytes => {
+                        return Err(format!("{name} 与已有文件摘要相同但内容不同"));
+                    }
+                    Entry::Occupied(_) => {}
+                }
+                entry.insert(digest)
             }
         };
-        if data.bytes.len() > limit {
+        let bytes = &self.contents[digest];
+        if bytes.len() > limit {
             return Err(format!("文件过大 {}", path.display()));
         }
         match &source.sha256 {
-            Some(expected) if *expected != data.digest => {
+            Some(expected) if expected != digest => {
                 return Err(format!("{name} 的 SHA-256 与声明不符"));
             }
             None if self.locked => return Err(format!("{name} 未锁定 SHA-256")),
-            None => source.sha256 = Some(data.digest.clone()),
+            None => source.sha256 = Some(digest.clone()),
             Some(_) => {}
         }
-        Ok(&data.bytes)
+        Ok(bytes)
     }
 }
 
@@ -139,6 +147,30 @@ mod tests {
         assert_eq!(c.sha256, None);
         assert_eq!(first.load(&mut c, 4).unwrap(), b"left");
         assert_eq!(a.sha256, c.sha256);
+    }
+
+    #[test]
+    fn identical_copies_share_bytes_after_each_path_is_checked() {
+        let dir = std::env::temp_dir().join(format!("gwu-file-copy-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("one"), b"same").unwrap();
+        std::fs::write(dir.join("two"), b"same").unwrap();
+        std::fs::write(dir.join("other"), b"else").unwrap();
+        let mut files = Files::new(&dir, true).unwrap();
+        let mut pinned = Source {
+            file: "one".into(),
+            sha256: Some(format!("{:x}", Sha256::digest(b"same"))),
+        };
+        let first = files.load(&mut pinned, 4).unwrap().as_ptr();
+        pinned.file = "two".into();
+        assert!(files.load(&mut pinned, 3).is_err());
+        assert_eq!(files.load(&mut pinned, 4).unwrap().as_ptr(), first);
+        assert!(files.load(&mut source("two"), 4).is_err());
+        pinned.file = "other".into();
+        assert!(files.load(&mut pinned, 4).unwrap_err().contains("SHA-256"));
+        pinned.file = "missing".into();
+        assert!(files.load(&mut pinned, 4).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use gwu_framework::{Change, Core, Interface, Module, Registry, Route, Ruleset};
-use gwu_protocol::{Reply, decode};
+use gwu_protocol::{Offer, Reply, decode};
 use gwu_roomserver::{Connection, Context, Incoming, Limits, Plan, Routing, Shared};
 use serde_json::{Value, json};
 
@@ -15,6 +15,22 @@ struct State {
 struct Messages;
 
 impl Routing<State> for Messages {
+    fn public_formats(
+        &self,
+        action: &str,
+        input: String,
+        output: String,
+    ) -> Result<(String, String), String> {
+        if input != "packet" || output != "plan" {
+            return Err("收发组件需要带身份的请求和投递计划".into());
+        }
+        match action {
+            "announce" => Ok(("text".into(), "unit/v1".into())),
+            "mark" => Ok(("xy".into(), "mark-count/v1".into())),
+            _ => Err("未声明公开格式".into()),
+        }
+    }
+
     fn receive(&self, ctx: &Context, _: &State, payload: Value) -> Result<Value, String> {
         Ok(json!({
             "actor": ctx.actor,
@@ -23,10 +39,12 @@ impl Routing<State> for Messages {
         }))
     }
 
-    fn plan(&self, _: &Context, _: &State, _: &State, result: Value) -> Result<Plan, String> {
+    fn plan(&self, ctx: &Context, _: &State, _: &State, result: Value) -> Result<Plan, String> {
         let (reply, notices) = serde_json::from_value(result).map_err(|e| e.to_string())?;
         Ok(Plan {
             notices,
+            // 只发一次公告。刷新后的标记仍应公布玩家看到的格式。
+            rules: (ctx.action == "announce").then(|| Ruleset::only(&["mark"])),
             ..Plan::reply(reply)
         })
     }
@@ -103,19 +121,16 @@ fn open(separate_sender: bool) -> Host {
             .unwrap();
     }
     let mut routes = Vec::new();
-    for (action, input, handler) in [
-        ("announce", "text", Handler::Announce),
-        ("mark", "xy", Handler::Mark),
-    ] {
-        let route = Route::new(action, action, interface(input, "plan"));
+    for (action, handler) in [("announce", Handler::Announce), ("mark", Handler::Mark)] {
+        let route = Route::new(action, action, interface("packet", "plan"));
         if separate_sender {
             registry
-                .register(action, interface(input, "intent"), move || Ok(handler))
+                .register(action, interface("packet", "intent"), move || Ok(handler))
                 .unwrap();
             routes.push(route.then("sender"));
         } else {
             registry
-                .register(action, interface(input, "plan"), move || {
+                .register(action, interface("packet", "plan"), move || {
                     Ok(WithDelivery(handler))
                 })
                 .unwrap();
@@ -148,9 +163,12 @@ fn join(host: &mut Host, player: &str) -> Connection {
     assert_eq!(
         actions
             .iter()
-            .map(|a| (a.id.as_str(), a.input.as_str()))
+            .map(|a| (a.id.as_str(), a.input.as_str(), a.output.as_str()))
             .collect::<Vec<_>>(),
-        [("announce", "text"), ("mark", "xy")]
+        [
+            ("announce", "text", "unit/v1"),
+            ("mark", "xy", "mark-count/v1")
+        ]
     );
     link
 }
@@ -173,6 +191,29 @@ fn mark(host: &mut Host, actor: &Connection, id: u64) {
     assert_eq!(host.room().state().marked, count);
 }
 
+// 按刷新后的公开声明选择解码方式。内部 plan 既不能出现在清单也不能作为回执。
+fn mark_receipt(offer: &Offer, reply: Reply) -> (Option<u64>, u64) {
+    let (id, action, payload) = match reply {
+        Reply::Preview { action, payload } => (None, action, payload),
+        Reply::Accepted {
+            id,
+            room,
+            action,
+            payload,
+        } if room == "lab" => (Some(id), action, payload),
+        other => panic!("回执异常 {other:?}"),
+    };
+    assert_eq!(action, offer.id);
+    match offer.output.as_str() {
+        "mark-count/v1" => {
+            let fields = serde_json::from_value::<BTreeMap<String, u64>>(payload).unwrap();
+            assert_eq!(fields.len(), 1);
+            (id, fields["marked"])
+        }
+        other => panic!("没有该公开格式的解码器 {other}"),
+    }
+}
+
 #[test]
 fn different_actions_share_transport_and_publish_only_after_commit() {
     for separate in [false, true] {
@@ -189,7 +230,7 @@ fn different_actions_share_transport_and_publish_only_after_commit() {
                 ..
             }
         ));
-        for peer in [&a, &b, &c] {
+        let [offer, ..] = [&a, &b, &c].map(|peer| {
             assert_eq!(
                 pop(&mut host, peer),
                 Reply::Notice {
@@ -199,14 +240,21 @@ fn different_actions_share_transport_and_publish_only_after_commit() {
                     payload: json!("!sin(x)"),
                 }
             );
-        }
+            let Reply::Joined { mut actions, .. } = pop(&mut host, peer) else {
+                panic!("缺少刷新")
+            };
+            assert_eq!(actions.len(), 1);
+            let mark = actions.pop().unwrap();
+            assert_eq!(
+                (mark.id.as_str(), mark.input.as_str(), mark.output.as_str()),
+                ("mark", "xy", "mark-count/v1")
+            );
+            mark
+        });
 
         assert_eq!(
-            exchange(&mut host, &a, PREVIEW),
-            Reply::Preview {
-                action: "mark".into(),
-                payload: json!({"marked": 1})
-            }
+            mark_receipt(&offer, exchange(&mut host, &a, PREVIEW)),
+            (None, 1)
         );
         for request in [PREVIEW, MARK] {
             assert_eq!(
@@ -221,7 +269,10 @@ fn different_actions_share_transport_and_publish_only_after_commit() {
             assert!(host.pop(peer).is_none());
         }
 
-        mark(&mut host, &a, 2);
+        assert_eq!(
+            mark_receipt(&offer, exchange(&mut host, &a, MARK)),
+            (Some(2), 1)
+        );
         assert_eq!(
             pop(&mut host, &b),
             Reply::Notice {

@@ -50,6 +50,48 @@ fn submit(
 }
 
 #[test]
+fn shift_resume_accepts_either_field_order_but_checks_the_whole_reply() {
+    // 直接给真实的恢复入口传参，避免测试只覆盖当前宿主恰好采用的字段顺序。
+    let wasm = fs::read(std::path::Path::new(demo::ROOT).join("target/guests/shift.wasm")).unwrap();
+    let guest = Cache::new().bind(&wasm, "gwu_resume_v1").unwrap();
+    let resume = |state: &str, reply: &str| {
+        guest.call_with_capacity(&format!("{state}{reply}"), state.len() as i32, 16 * 1024)
+    };
+    let context = r#""context":[[2,3],[0,-4],[0,-4]]"#;
+    let payload = r#""payload":[2,-1]"#;
+    for fields in [
+        format!("{context},{payload}"),
+        format!("{payload},{context}"),
+    ] {
+        let reply = format!("{{{fields}}}");
+        let result = resume("[2,-1]", &reply).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&result).unwrap(),
+            json!({"payload":[2,-1]})
+        );
+        let error = resume("[2,7]", &reply).unwrap_err().to_string();
+        assert!(error.contains("child result does not match"), "{error}");
+    }
+    // 省略回执才表示 y 未绑定，显式 null、错值和多余字段均不能触发回退。
+    let unbound = format!("{{{context}}}");
+    let fallback = resume("[2,3]", &unbound).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&fallback).unwrap(),
+        json!({"call":"x","input":[0,-4],"context":[[2,3],[0,-4],[0,0]]})
+    );
+    assert!(resume("[2,-1]", &unbound).is_err());
+    assert!(resume("[2,3]", &format!(r#"{{{context},"payload":null}}"#)).is_err());
+    for bad in [
+        format!(r#"{{{payload},{context},"extra":1}}"#),
+        format!("{{{payload},{context},{payload}}}"),
+        format!("{{{payload}}}"),
+        format!(r#"{{"context":null,{payload}}}"#),
+    ] {
+        assert!(resume("[2,-1]", &bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn private_bindings_are_local_to_each_use_of_the_same_parent() -> Result<(), String> {
     let dir = sample();
     let mut core = dir.read("core.json");
@@ -78,6 +120,72 @@ fn private_bindings_are_local_to_each_use_of_the_same_parent() -> Result<(), Str
     assert_eq!(submit(&mut a, "move", [0, 1])?, (5, json!([1, -4])));
     assert_eq!(submit(&mut b, "flip", [2, 6])?, (1, json!([2, -6])));
     assert_eq!(*a.room().state(), json!([1, -4]));
+    Ok(())
+}
+
+#[test]
+fn matching_vector_formats_do_not_guarantee_relative_motion() -> Result<(), String> {
+    let dir = sample();
+    let mut core = dir.read("core.json");
+    core["actions"][0]["steps"][0]["uses"]["x"] = json!({"module":"store"});
+    dir.write("core.json", &core);
+    let bundle = Bundle::load(&dir.0, None, &mut Cache::new())?;
+    let mut live = enter(&bundle, &["move"]);
+    // 从原点开始，直接写入恰好等于平移。第二次从非零起点才能识别错绑。
+    assert_eq!(submit(&mut live, "move", [3, 0])?, (1, json!([3, 0])));
+    let error = submit(&mut live, "move", [1, 0]).unwrap_err();
+    assert!(error.contains("child result does not match"), "{error}");
+    assert_eq!(*live.room().state(), json!([3, 0]));
+    // x 为零时必须跳过 store，否则它会清空原位置。
+    assert_eq!(submit(&mut live, "move", [0, 2])?, (2, json!([3, 2])));
+    Ok(())
+}
+
+#[test]
+fn a_later_step_can_reject_the_completed_private_call_tree() -> Result<(), String> {
+    let dir = sample();
+    let mut core = dir.read("core.json");
+    core["state"]["initial"] = json!([500000, 0]);
+    core["actions"][0]["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"module":"advance"}));
+    dir.write("core.json", &core);
+    let bundle = Bundle::load(&dir.0, None, &mut Cache::new())?;
+    let mut live = enter(&bundle, &["move"]);
+    // 父组件返回 [500001,0] 后，下一步将它加到同一候选位置上才会越界。
+    let error = submit(&mut live, "move", [1, 0]).unwrap_err();
+    assert!(
+        error.contains("advance") && error.contains("out of range"),
+        "{error}"
+    );
+    assert_eq!(*live.room().state(), json!([500000, 0]));
+    assert_eq!(submit(&mut live, "move", [-1, 0])?, (1, json!([999998, 0])));
+    assert_eq!(*live.room().state(), json!([999998, 0]));
+    Ok(())
+}
+
+#[test]
+fn omitted_and_explicitly_empty_slots_both_reuse_the_scoped_child() -> Result<(), String> {
+    let dir = sample();
+    let mut core = dir.read("core.json");
+    core["state"] = json!({"fields":[
+        {"id":"a","format":"vec2i/v1","initial":[20,4]},
+        {"id":"b","format":"vec2i/v1","initial":[79,12]}]});
+    let mut cache = Cache::new();
+    for uses in [
+        json!({"x":{"module":"retreat","field":"a"}}),
+        json!({"x":{"module":"retreat","field":"a"},"y":null}),
+    ] {
+        let step = &mut core["actions"][0]["steps"][0];
+        step["field"] = json!("a");
+        step["uses"] = uses;
+        dir.write("core.json", &core);
+        let bundle = Bundle::load(&dir.0, None, &mut cache)?;
+        let mut live = enter(&bundle, &["move"]);
+        assert_eq!(submit(&mut live, "move", [1, -2])?, (1, json!([19, 6])));
+        assert_eq!(*live.room().state(), json!({"a":[19,6],"b":[79,12]}));
+    }
     Ok(())
 }
 
@@ -122,6 +230,9 @@ fn preview_child_failure_and_failed_resume_discard_all_writes() -> Result<(), St
     assert_eq!(*live.room().state(), before);
     assert_eq!(submit(&mut live, "move", [1, -2])?, (1, json!([4, 999998])));
     assert_eq!(*live.room().state(), json!({"a":[4,999998],"b":[0,0]}));
+    // y 为零时必须跳过绑定到 b 的子组件，否则父组件会因回执不匹配而拒绝。
+    assert_eq!(submit(&mut live, "cross", [1, 0])?, (2, json!([5, 999998])));
+    assert_eq!(*live.room().state(), json!({"a":[5,999998],"b":[0,0]}));
     Ok(())
 }
 

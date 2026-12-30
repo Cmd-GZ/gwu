@@ -16,19 +16,19 @@
 
 | 检查项 | 当前实现与验证证据 |
 |---|---|
-| 公共层独立构建 | 根 [Cargo.toml](../Cargo.toml) 仅声明三个公共 crate。[隔离检查脚本](../tools/check-isolation.py) 在临时目录使用原清单与锁文件重建，并审计包含可选依赖、构建依赖与测试依赖在内的全部依赖方向：确认 `Framework` 与 `Protocol` 相互独立，`RoomServer` 同时依赖两者。 |
+| 公共层独立构建 | 根 [Cargo.toml](../Cargo.toml) 仅声明三个公共 crate。[隔离检查脚本](../tools/check-isolation.py) 在临时目录重建，检查 GWU 内部依赖方向，覆盖可选依赖、构建依赖与测试依赖。`Framework` 与 `Protocol` 相互独立，`RoomServer` 同时依赖两者。此项检查不审计第三方库。 |
 | 模块跨用途复用 | [注册表装配](../crates/framework/src/registry.rs) 仅依据模块标识、默认槽位、触发方式、输入输出格式与预览标志校验组合。[组合测试](../crates/framework/tests/composition.rs) 覆盖默认项替换、不兼容中间格式拒绝及后续步骤失败回滚。 |
 | 状态归属与整步提交 | [房间实例](../crates/framework/src/room.rs) 独占提交编号序列与逻辑时钟，模块仅返回候选状态。[生命周期测试](../crates/framework/tests/lifecycle.rs) 覆盖实例回收、初始化失败、预览隔离、规则更新、静默推进与整步回滚。 |
 | 无玩家输入时的自主推进 | [宿主驱动器](../crates/roomserver/src/driver.rs) 维护独立定时循环。[向量房间测试](../crates/roomserver/tests/vectors.rs) 验证提交一次后保持连接且无新输入、关闭全部玩家动作、断连后继续推进、重新加入及双房间隔离。 |
 | 内置逻辑提取与跨语言替换 | 向量测试分别以内置 `/swap` 与拆分后的两步组合运行同一套消息；客户端仅见公开动作 `run`，无法直接调用内部依赖。[跨语言替换测试](../experiments/wasm-room/tests/substitution.rs) 使用相同请求序列核对原生 Rust 与 Wasm 实现的回复、状态、时钟与编号（拒绝时允许 Wasm 诊断附带模块位置前缀）。 |
 | 单动作多字段输入 | [结构化输入测试](../crates/roomserver/tests/structured_input.rs) 按动作元数据构造多字段载荷，处理器统一校验坐标轴与位移并从房间读取权威起点；预览与提交走同一处理路径。 |
-| 多控件共用协议与收发隔离 | [投递测试](../crates/roomserver/tests/delivery.rs) 验证公告、队内标记和私有回复。[Godot 管道测试](../client/godot/tests/room_link.gd) 通过同一入口向真实 Wasm 房间提交向量、文本及多字段对象。 |
-| 多玩家共享一间房 | [TCP 回环测试](../experiments/wasm-room/tests/network.rs) 用四条连接分别核对队内通知、单发和全房广播，另覆盖半行输入、旧句柄失效、同名重接、定时广播超额后的断连清理和无人在线时的推进。[限额测试](../crates/roomserver/tests/limits.rs) 复核单行、整步和积压三个上限。 |
+| 多控件共用协议与收发隔离 | [投递测试](../crates/roomserver/tests/delivery.rs) 按刷新后的公开格式解码预览和回执，覆盖内置与独立发包实现。[Godot 管道测试](../client/godot/tests/room_link.gd) 通过同一入口向真实 Wasm 房间提交向量、文本及多字段对象，另用原始 JSON 行检查极小数和错误响应。 |
+| 多玩家共享一间房 | [TCP 回环测试](../experiments/wasm-room/tests/network.rs) 用四条连接分别核对队内通知、单发和全房广播，另覆盖半行输入、旧句柄失效、同名重接、定时广播超额后的断连清理和无人在线时的推进。[调度测试](../crates/roomserver/tests/tcp.rs) 和[限额测试](../crates/roomserver/tests/limits.rs) 区分未获写出机会的连接与真正的积压，覆盖同轮多批和空房超长事件。 |
 | 局内授权与规则生效 | [权限测试](../crates/roomserver/tests/permissions.rs) 用同一策略验证不同房间身份、房主交接、命令与设置入口、禁止自我授权及整项拒绝。[双连接测试](../client/godot/tests/shared_link.gd) 在真实 Godot 连接上核对回执、通知、规则刷新和过期请求的顺序。 |
 | 按字段限定状态访问 | [Wasm 装配测试](../experiments/wasm-room/tests/bundles.rs) 将同一份模块二进制分别绑定至两个不同状态字段，同时验证无状态输入组件在三种不同状态声明的房间中复用。[ABI 异常测试](../experiments/wasm-room/tests/abi.rs) 验证拒绝越权写入与跨字段整体回滚。 |
 | 脱离表达式的跨语言装配 | [独立组件实验](../experiments/wasm-room/standalone/README.md) 仅用现有宿主和示例包验证 C 版命令替换。[双连接测试](../client/godot/tests/shared_link.gd) 在同一客户端上分别使用 Haskell 的 `/swap` 和替换后新增的 `/negate`。[字节流测试](../experiments/wasm-host/tests/byte_route.rs) 另行验证非 JSON 数据。 |
 | 父组件私有依赖 | [平移测试](../experiments/wasm-room/tests/private_calls.rs) 让 Haskell 父组件按位移决定调用哪份 C 实现、是否跳过或复用某个绑定。子组件失败、父组件恢复后拒绝或另一个状态字段碰巧同值时均保持整步回滚。 |
-| 文件变更隔离与代码回收 | [装配测试](../experiments/wasm-room/tests/bundles.rs) 覆盖新旧房间隔离、默认项升级、缺件报错与缓存命中复核。[离线复原](../experiments/wasm-room/tests/private_calls.rs) 移走源文件，另启进程凭实际选中的 Wasm 与展开后的锁开房。活动房间持有的私有依赖不会被手动回收。 |
+| 文件变更隔离与代码回收 | [装配测试](../experiments/wasm-room/tests/bundles.rs) 覆盖新旧房间隔离、默认项升级、缺件报错与缓存命中复核。[锁更新测试](../experiments/wasm-room/tests/locks.rs) 检查更新失败保留旧锁和大小边界。[离线复原](../experiments/wasm-room/tests/private_calls.rs) 移走源文件，另启进程凭实际选中的 Wasm 与展开后的锁开房。活动房间持有的私有依赖不会被手动回收。 |
 
 在仓库根目录执行 `python3 tools/check-isolation.py` 独立复核公共三包。`--wasm` 加入跨语言房间和本机回环测试。`--godot` 还会在不含绘图与桥接代码的临时项目内核对客户端。具体环境和命令见[项目首页](../README.md)。完整对局、移动端真机和远端部署需分别验收。
 

@@ -64,6 +64,9 @@ pub struct Plan {
     pub reply: Value,
     pub notices: Vec<(String, Value)>,
     pub rules: Option<Ruleset>,
+    /// 仅在提交时要求这些已加入者能排入本步给他们的全部消息。
+    /// 例如转交职责时，房间可以要求新负责人能排入刷新清单。并不保证网络送达。
+    pub require_enqueue: Vec<String>,
 }
 
 impl Plan {
@@ -72,6 +75,7 @@ impl Plan {
             reply: payload,
             notices: Vec::new(),
             rules: None,
+            require_enqueue: Vec::new(),
         }
     }
 }
@@ -79,6 +83,17 @@ impl Plan {
 /// 可在同一装配处组合收包、授权与发包逻辑。预览走相同检查，不应产生外部副作用。
 /// 宿主从不把普通 JSON 回复中的任意字段自动解释成规则变更或投递目标。
 pub trait Routing<S> {
+    /// 收发逻辑转换数据时，在同一处声明玩家提交和收到的格式。
+    /// 只描述公开输入与回执，内部步骤之间的接口仍由装配校验。
+    fn public_formats(
+        &self,
+        _action: &str,
+        input: String,
+        output: String,
+    ) -> Result<(String, String), String> {
+        Ok((input, output))
+    }
+
     fn receive(&self, _ctx: &Context, _current: &S, payload: Value) -> Result<Value, String> {
         Ok(payload)
     }
@@ -132,7 +147,7 @@ impl<'a, S, R: Routing<S>> Shared<'a, S, R> {
             peers: Peers::new(),
         };
         // 在接入前检查一份入房清单能否通过输出限制。
-        Batch::new(limits).check(host.description())?;
+        Batch::new(limits).check(host.description()?)?;
         Ok(host)
     }
 
@@ -140,8 +155,13 @@ impl<'a, S, R: Routing<S>> Shared<'a, S, R> {
         &self.room
     }
 
-    fn description(&self) -> Reply {
-        description(&self.name, self.room.offers(), self.room.streams())
+    fn description(&self) -> Result<Reply, String> {
+        description(
+            &self.name,
+            self.room.offers(),
+            self.room.streams(),
+            &self.routing,
+        )
     }
 
     /// player 来自宿主可信入口，客户端协议没有指定自身身份的字段。
@@ -164,6 +184,10 @@ impl<'a, S, R: Routing<S>> Shared<'a, S, R> {
             .is_some_and(|p| p.connection.same(link))
     }
 
+    pub(crate) fn has_connections(&self) -> bool {
+        !self.peers.is_empty()
+    }
+
     pub fn disconnect(&mut self, link: &Connection) {
         if self.connected(link) {
             self.peers.remove(link.player());
@@ -178,8 +202,25 @@ impl<'a, S, R: Routing<S>> Shared<'a, S, R> {
             .pop()
     }
 
+    /// 写出前只借用，确认实际写入后才从原连接取走对应的行。
+    pub(crate) fn queued(&self, link: &Connection) -> impl Iterator<Item = &[u8]> {
+        self.peers
+            .get(link.player())
+            .filter(|p| p.connection.same(link))
+            .into_iter()
+            .flat_map(Peer::queued)
+    }
+
     /// 客户端错误只生成一次私有拒绝。无效连接不能给新连接留下拒绝消息。
     pub fn receive(&mut self, link: &Connection, input: Incoming) -> Result<(), String> {
+        self.receive_queued(link, input).map(drop)
+    }
+
+    pub(crate) fn receive_queued(
+        &mut self,
+        link: &Connection,
+        input: Incoming,
+    ) -> Result<impl Iterator<Item = Connection> + use<S, R>, String> {
         if !self.connected(link) {
             return Err("连接已失效或不属于该房间".into());
         }
@@ -198,8 +239,7 @@ impl<'a, S, R: Routing<S>> Shared<'a, S, R> {
                 batch
             }
         };
-        batch.publish(&mut self.peers);
-        Ok(())
+        Ok(batch.publish(&mut self.peers))
     }
 
     fn handle(&mut self, link: &Connection, request: Request) -> Result<Batch, String> {
@@ -215,7 +255,7 @@ impl<'a, S, R: Routing<S>> Shared<'a, S, R> {
                 if room != self.name {
                     return Err(format!("找不到房间「{room}」"));
                 }
-                batch.one(link, self.description())?;
+                batch.one(link, self.description()?)?;
                 self.peers.get_mut(link.player()).unwrap().joined = true;
             }
             _ if !self.peers[link.player()].joined => return Err("请先加入房间".into()),
@@ -284,11 +324,19 @@ impl<'a, S, R: Routing<S>> Shared<'a, S, R> {
             }
             if let Some(rules) = plan.rules {
                 candidate.set_rules(&rules)?;
+                let refresh = candidate_description(&self.name, candidate, &self.routing)?;
                 if id.is_some() {
-                    batch.broadcast(&self.peers, candidate_description(&self.name, candidate))?;
+                    batch.broadcast(&self.peers, refresh)?;
+                } else {
+                    batch.check(refresh)?;
                 }
             } else if id.is_some() && candidate.has_write() {
-                batch.check(candidate_description(&self.name, candidate))?;
+                batch.check(candidate_description(&self.name, candidate, &self.routing)?)?;
+            }
+            if id.is_some() {
+                for player in plan.require_enqueue {
+                    batch.require_enqueue(&self.peers, &player)?;
+                }
             }
             Ok(batch)
         };
@@ -305,7 +353,7 @@ impl<'a, S, R: Routing<S>> Shared<'a, S, R> {
         let batch = self.room.tick_checked(|candidate, events| {
             let mut batch = Batch::new(self.limits);
             if candidate.has_write() {
-                batch.check(candidate_description(&self.name, candidate))?;
+                batch.check(candidate_description(&self.name, candidate, &self.routing)?)?;
             }
             for event in events {
                 batch.broadcast(
@@ -320,7 +368,7 @@ impl<'a, S, R: Routing<S>> Shared<'a, S, R> {
             }
             Ok(batch)
         })?;
-        batch.publish(&mut self.peers);
+        drop(batch.publish(&mut self.peers));
         Ok(())
     }
 }

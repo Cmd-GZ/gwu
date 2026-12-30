@@ -17,8 +17,9 @@ cargo test --locked -p gwu-roomserver --test vectors
 - [多字段输入测试](crates/roomserver/tests/structured_input.rs)依据房间声明的坐标轴与位移两个字段组装单次操作请求。
 - [消息收发测试](crates/roomserver/tests/delivery.rs)使用真实的 `Shared` 宿主验证全房、队内和私有投递。[局内权限测试](crates/roomserver/tests/permissions.rs)覆盖房主交接、命令与设置共用授权、规则刷新及整步拒绝。
 - [资源限制测试](crates/roomserver/tests/limits.rs)检查错误回复、慢连接与超限广播的处理。候选状态还必须能生成可供下一位玩家加入的清单。
+- [TCP 调度测试](crates/roomserver/tests/tcp.rs)覆盖同轮定时广播与提交、连续满队列和停止读取的连接。根工作区全量测试与下方隔离检查均需允许在 `127.0.0.1` 使用临时端口。
 
-如需验证公共层可脱离实验目录独立构建，执行 `python3 tools/check-isolation.py`。[隔离检查脚本](tools/check-isolation.py)会将根 `Cargo.toml`、`Cargo.lock` 与三个公共 crate 复制到临时目录，审计包含测试在内的完整依赖树并重跑测试（依赖已缓存时可附加 `CARGO_NET_OFFLINE=true`）。
+如需验证公共层可脱离实验目录独立构建，执行 `python3 tools/check-isolation.py`。[隔离检查脚本](tools/check-isolation.py)将根 `Cargo.toml`、`Cargo.lock` 与三个公共 crate 复制到临时目录，检查 GWU 各包的依赖方向并重跑测试。依赖已缓存时可设置 `CARGO_NET_OFFLINE=true`。
 
 | 模块 | 职责说明 |
 |---|---|

@@ -92,6 +92,77 @@ fn stateless(info: &str) -> String {
 }
 
 #[test]
+fn stateless_descriptors_must_omit_state_even_when_field_is_null() -> Result<(), String> {
+    let reply = r#"{"payload":null}"#;
+    for (file, entry, info, binding, path) in [
+        (
+            "step.wasm",
+            APPLY,
+            STEP,
+            "/actions/0/steps/0",
+            "动作「send」 步骤 1",
+        ),
+        (
+            "task.wasm",
+            TICK,
+            TASK,
+            "/tasks/0/source",
+            "事件流「count」",
+        ),
+    ] {
+        let dir = Fixture::new();
+        let mut spec = dir.core();
+        spec.pointer_mut(binding).unwrap()["field"] = Value::Null;
+        dir.write("core.json", spec.to_string());
+        let invalid = info.replace(r#""state":"counter/v1""#, r#""state":null"#);
+        dir.write(file, guest(&invalid, entry, reply, reply));
+        let error = dir.join().err().expect("显式 state: null 必须拒绝");
+        assert!(
+            error.contains(path) && error.contains(file) && error.contains("state"),
+            "{error}"
+        );
+        dir.write(file, guest(&stateless(info), entry, reply, reply));
+        dir.join()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn registration_errors_identify_the_action_step_or_task() {
+    for (file, entry, info, field, path) in [
+        ("step", APPLY, STEP, "input", "动作「send」 步骤 1"),
+        ("step", APPLY, STEP, "output", "动作「send」 步骤 1"),
+        ("task", TICK, TASK, "output", "事件流「count」"),
+    ] {
+        let dir = Fixture::new();
+        let mut invalid: Value = serde_json::from_str(info).unwrap();
+        invalid[field] = json!(" ");
+        dir.write(
+            &format!("{file}.wasm"),
+            guest(&invalid.to_string(), entry, "{}", "{}"),
+        );
+        let error = dir.join().err().expect("空白格式必须拒绝");
+        assert!(
+            error.contains("Core「test」")
+                && error.contains(path)
+                && error.contains(file)
+                && error.contains("缺少"),
+            "{error}"
+        );
+        if entry == TICK {
+            let mut spec = dir.core();
+            spec["tasks"][0] = json!({"source":{"module":"task"}});
+            dir.write("core.json", spec.to_string());
+            let error = dir.join().err().expect("内部任务也要校验已声明的格式");
+            assert!(
+                error.contains("内部定时任务 1") && error.contains(file),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn unbound_steps_and_tasks_cannot_change_state_even_to_null() -> Result<(), String> {
     let dir = Fixture::new();
     let mut spec = dir.core();
@@ -578,6 +649,31 @@ fn nested(dir: &Fixture, depth: usize) {
         {"id":"step","source":{"file":"step.wasm"}},
         {"id":"parent","source":{"file":"parent.wasm"}}]}"#,
     );
+}
+
+#[test]
+fn repeated_bindings_identify_the_failing_private_use() {
+    let dir = Fixture::new();
+    nested(&dir, 2);
+    dir.write("parent.wasm", parent(PORT, CALL, NULL_REPLY));
+    let mut core = dir.core();
+    // 同一份 step 在第一步合法，在第二步的私有绑定却缺少所需状态。
+    core["actions"][0]["steps"] = json!([
+        {"module":"step"},
+        {"module":"parent","uses":{"part":{"module":"step","field":null}}}
+    ]);
+    dir.write("core.json", core.to_string());
+    let error = dir.join().err().expect("私有依赖必须独立校验");
+    for part in [
+        "动作「send」 步骤 2",
+        "parent",
+        "依赖「part」",
+        "step.wasm",
+        "counter/v1",
+        "无状态",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
 }
 
 #[test]
