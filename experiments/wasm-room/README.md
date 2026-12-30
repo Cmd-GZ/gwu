@@ -206,9 +206,50 @@ cargo run --release --locked --example reuse
 
 [TCP 回环测试](tests/network.rs) 让三名队友和一名裁判同时接入。队员设置坐标时只通知另两名队友，命令结果只通知裁判，裁判设置坐标时通知全房。每次提交后，各连接再查询一次房间列表，利用同一条流上的回复顺序检查漏发和多发。收件策略由测试装配提供。这项检查只覆盖通知投递，坐标仍然属于共享房间状态。
 
-`Bundle::open_shared` 与 `open` 共用同一份已核验装配。前者由嵌入方提供可信的 `Routing` 和 `Limits`，再用 `TcpRoom` 驱动已确定身份的流。`stdio` 仍服务单条连接。[双连接测试宿主](examples/pair.rs) 只在回环临时端口按接入顺序分配两个测试身份，最多等 20 秒。测试脚本在临时配置中移除时钟并显式选择 `set`、`run` 和 `move`。谁能用命令、何时关闭命令和通知哪些人都由测试装配决定。详见[多连接协议](../../docs/specs/protocol.md#多连接与主动通知)。
+用 `Bundle::open_routed(name, limits)` 按 Core 声明创建多连接房间。宿主先确认身份，再用 `Shared::connect` 或 `TcpRoom::attach` 接入。只有未声明 `routing` 的 Core 才能走单连接 `open`、`stdio` 或自行提供 Rust 策略的 `open_shared`。误用这些入口会在处理请求前报错，防止静默跳过授权。
 
 在仓库根目录执行 `python3 tools/check-isolation.py --wasm` 可在不含表达式源码的隔离目录中重建并运行本实验测试；其中 [跨语言替换测试](tests/substitution.rs) 以独立 Rust 实现为参照，逐条比对加入、预览、提交、拒绝、规则刷新、时钟推进与重连行为（允许 Wasm 诊断额外附带模块位置前缀）。
+
+### 由 Core 选择收发与授权
+
+[双连接测试装配](tests/pair.json) 把坐标和房主放在不同的状态字段中。以下是其中的策略声明。
+
+```json
+{
+  "routing": {
+    "receive":   { "module": "trim", "field": null },
+    "authorize": { "module": "once", "field": "owner" },
+    "send":      { "default": "delivery", "field": null }
+  }
+}
+```
+
+三个位置均可单独省略。未绑定时依次沿用原始输入、不追加授权或规则变更、只向本人返回动作结果。全部省略时直接移除 `routing`。空对象、`null`、未知位置及没有玩家动作的策略装配均会报错。绑定沿用普通步骤的 `module` 或 `default`、`field` 和私有依赖 `uses` 语法。生成锁时展开默认项，导出时只带选中的依赖。任一动作支持预览时，所有选定策略也须支持预览。
+
+策略复用 `kind: "step"` 的执行入口。[适配器](src/routing.rs) 按下表校验接口并构造输入。第一段是绑定范围内的状态，第二段是参数对象。每个客体返回 `{"payload": ...}`，表中最后一列描述 `payload` 里的值。
+
+| 位置与调用时机 | 输入 → 输出 | 状态段与参数 | 返回值 |
+|---|---|---|---|
+| `receive`，动作开放性检查之后、动作步骤之前 | `gwu.receive/v1` → `gwu.input/v1` | 原状态和 `{actor, action, payload}` | 交给动作第一步的新载荷 |
+| `authorize`，动作生成候选结果之后 | `gwu.authorize/v1` → `gwu.decision/v1` | 原状态和 `{actor, action, result, candidate?}` | `{allow, actions?}` |
+| `send`，授权通过后、提交前 | `gwu.send/v1` → `gwu.delivery/v1` | 候选状态和 `{actor, action, result, members}` | `{reply, notices?, require_enqueue?}` |
+
+- `actor` 取自连接，`members` 只列已加入的身份。`candidate` 与原状态段严格使用同一字段范围。无状态时省略该键，字段值为 JSON 空值时保留 `"candidate": null`。策略和它们的私有依赖都只读，返回 `next` 会拒绝整次操作。
+- `allow` 必须是布尔值。拒绝时不调用 `send`。`actions` 是拟开放的完整动作列表，省略表示保留原规则，`[]` 关闭所有玩家动作，但不停止时钟。重复动作、未声明动作和 `null` 无效。需要在执行动作前拒绝的输入可在 `receive` 拦截。
+- `reply` 发给本人。`notices` 是 `{to, payload}` 的列表，每次提交每人至多一条。`require_enqueue` 列出提交时必须能排入本步消息的身份，不能保证网络送达。预览核对目标和规则，只返回预览结果，不预留队列。回执、通知与清单刷新的顺序见[多连接协议](../../docs/specs/protocol.md#多连接与主动通知)。
+- 公开格式仍由动作声明，收发组件须维持该约定。只有选定的策略位置能提出相应请求，普通动作结果中同名的 `actions` 或 `notices` 只是数据。此实验不处理进房、认证、定时广播的改写，也没有授予宿主管理权的字段。
+
+[收包示例](guests/Receive.hs) 去掉命令两端的 ASCII 空格。[授权示例](guests/Authorize.hs) 只允许原房主使用一次命令，成功后仅开放 `set` 和 `move`。[交接动作](guests/Handoff.hs) 提出新房主，[发包示例](guests/Send.hs) 只向交接目标发送通知并要求能入队。[交接测试](tests/routing.rs) 复核了自我提权、目标未加入、队列不足、重接和跨房间隔离。[异常样本](tests/abi/policies.rs) 另行覆盖越权写入、无效决定和投递失败。
+
+在仓库根目录执行 `python3 tools/check-isolation.py --godot`，可用同一份[测试宿主](examples/pair.rs)和 [Godot 连接层](../../client/godot/local_link.gd) 复核五种装配。每轮仅在回环临时端口按接入顺序分配两个测试身份，最多等 20 秒。
+
+| 装配变动 | 两端应观察到的行为 |
+|---|---|
+| 首次加载测试 Core | 仅第一人能提交 `/swap`，预览不占编号，两人均收到刷新 |
+| 仅替换命令组件 | 第一人可用独立 C 实现提供的 `/negate`，授权保持原样 |
+| 只改 Core 中的初始房主 | 仅第二人取得命令权限，两端仍能收到对方的通知 |
+| 撤下交接与通知后从离线锁启动 | 第二人保留命令权限，两人均收到清单刷新，不再收到对方的动作通知 |
+| 去掉房主字段并换入[独立 C 策略](standalone/one_change.c) | 两人共享一次成功提交的机会，错误输入与预览不占用，之后两人的动作清单均为空 |
 
 ## 实验调用约定（`room-json/v1`）
 

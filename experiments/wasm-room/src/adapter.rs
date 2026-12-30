@@ -113,6 +113,7 @@ struct Work<'a> {
     initial: &'a Value,
     next: Option<Value>,
     remaining: usize,
+    read_only: bool,
 }
 
 impl<'a> Work<'a> {
@@ -121,6 +122,7 @@ impl<'a> Work<'a> {
             initial,
             next: None,
             remaining: MAX_CALLS,
+            read_only: false,
         }
     }
 
@@ -163,6 +165,9 @@ impl Adapter {
             match response {
                 Response::Done(reply) => {
                     if let Some(next) = reply.next {
+                        if work.read_only {
+                            return Err(format!("只读调用中的模块「{}」不能返回 next", self.id));
+                        }
                         let updated = self
                             .scope
                             .replace(work.state(), next)
@@ -196,7 +201,7 @@ impl Adapter {
         }
     }
 
-    fn step(&self, work: &mut Work, input: Value) -> Result<Value, String> {
+    fn step(&self, work: &mut Work, input: impl Serialize) -> Result<Value, String> {
         self.run(work, input)?
             .ok_or_else(|| format!("模块「{}」未返回 payload", self.id))
     }
@@ -234,7 +239,44 @@ pub(super) struct Binding {
 
 pub(super) type Children = BTreeMap<String, Option<Binding>>;
 
+/// 复用步骤的 ABI 和依赖绑定。只读限制覆盖整棵调用树，包括父组件恢复。
+#[derive(Clone)]
+pub(super) struct ReadOnly(Adapter);
+
+impl ReadOnly {
+    pub fn visible<'a>(&self, state: &'a Value) -> Result<Option<&'a Value>, String> {
+        self.0.scope.visible(state)
+    }
+
+    pub fn call(&self, state: &Value, input: impl Serialize) -> Result<Value, String> {
+        let mut work = Work::new(state);
+        work.read_only = true;
+        self.0.step(&mut work, input)
+    }
+}
+
 impl Binding {
+    fn into_step(self, input: &str, output: &str, preview: bool) -> Result<Adapter, String> {
+        let name = &self.adapter.id;
+        let Role::Step(actual) = self.role else {
+            return Err(format!("不能调用定时模块「{name}」"));
+        };
+        if actual.input != input || actual.output != output {
+            return Err(format!(
+                "模块「{name}」格式不匹配，要求 {input} → {output}，实际 {} → {}",
+                actual.input, actual.output
+            ));
+        }
+        if preview && !actual.preview {
+            return Err(format!("模块「{name}」不支持预览"));
+        }
+        Ok(self.adapter)
+    }
+
+    pub fn read_only(self, input: &str, output: &str, preview: bool) -> Result<ReadOnly, String> {
+        self.into_step(input, output, preview).map(ReadOnly)
+    }
+
     /// 只把公开路线上的步骤和定时任务放进注册表。私有绑定只交给父组件。
     pub fn register(self, registry: &mut Modules, ordinal: usize) -> Result<String, String> {
         let adapter = self.adapter;
@@ -274,20 +316,10 @@ fn ports(
             slots.insert(id, None);
             continue;
         };
-        let name = &child.adapter.id;
-        let Role::Step(actual) = child.role else {
-            return Err(format!("依赖「{id}」不能调用定时模块「{name}」"));
-        };
-        if actual.input != port.input || actual.output != port.output {
-            return Err(format!(
-                "依赖「{id}」模块「{name}」格式不匹配，要求 {} → {}，实际 {} → {}",
-                port.input, port.output, actual.input, actual.output
-            ));
-        }
-        if preview && !actual.preview {
-            return Err(format!("依赖「{id}」模块「{name}」不支持预览"));
-        }
-        slots.insert(id, Some(child.adapter));
+        let step = child
+            .into_step(&port.input, &port.output, preview)
+            .map_err(|e| format!("依赖「{id}」{e}"))?;
+        slots.insert(id, Some(step));
     }
     if let Some(id) = children.keys().next() {
         return Err(format!("未声明依赖「{id}」"));

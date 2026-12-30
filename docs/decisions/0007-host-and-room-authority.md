@@ -16,7 +16,7 @@
 
 ## 验证方式
 
-[房间权限测试](../../crates/roomserver/tests/permissions.rs) 在可信 Rust 装配中覆盖下列场景。[双连接验收](../../client/godot/tests/shared_link.gd) 另行验证两位玩家对同一动作的不同授权结果和清单刷新。测试由宿主分配本地身份，线上认证与独立的 Wasm 授权接口仍待验证。
+[房间权限测试](../../crates/roomserver/tests/permissions.rs) 在可信 Rust 装配中覆盖下列场景。[Wasm 策略测试](../../experiments/wasm-room/tests/routing.rs) 另行验证由原房主授权交接、目标必须能排入通知及重接后仍按可信身份判定。[双连接验收](../../client/godot/tests/shared_link.gd) 将房主策略换成全员共享一次提交机会的独立组件。验证只覆盖宿主分配的本地身份，线上认证仍待验证，策略接口尚未冻结。
 
 | 验证场景 | 预期结果 |
 |---|---|

@@ -7,35 +7,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gwu_framework::Ruleset;
-use gwu_roomserver::{Context, Limits, Plan, Routing, TcpRoom};
+use gwu_roomserver::{Limits, TcpRoom};
 use gwu_wasm_host::Cache;
 use gwu_wasm_room::Bundle;
-use serde_json::Value;
-
-struct Once;
-
-impl Routing<Value> for Once {
-    fn plan(&self, ctx: &Context, _: &Value, _: &Value, result: Value) -> Result<Plan, String> {
-        let mut plan = Plan::reply(result.clone());
-        // 本例仅允许首个连接使用一次命令。其他动作使用同一个投递方式。
-        if ctx.action == "run" {
-            if ctx.actor != "first" {
-                return Err("仅首个连接可执行命令".into());
-            }
-            plan.rules = Some(Ruleset::only(&["set", "move"]));
-        }
-        for peer in ctx.members().filter(|id| *id != ctx.actor) {
-            plan.notices.push((peer.to_owned(), result.clone()));
-        }
-        Ok(plan)
-    }
-}
 
 fn main() -> Result<(), String> {
-    let root = std::env::args_os().nth(1).ok_or("需要测试房间目录")?;
-    let bundle = Bundle::load(Path::new(&root), None, &mut Cache::new())?;
-    let room = bundle.open_shared("pair", Once, Limits::default())?;
+    let mut args = std::env::args_os().skip(1);
+    let root = args.next().ok_or("需要测试房间目录")?;
+    let lock = args.next();
+    let bundle = Bundle::load(
+        Path::new(&root),
+        lock.as_deref().map(Path::new),
+        &mut Cache::new(),
+    )?;
+    let room = bundle.open_routed("pair", Limits::default())?;
     let mut host = TcpRoom::new(room, None)?;
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;

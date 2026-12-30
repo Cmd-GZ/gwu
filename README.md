@@ -66,7 +66,8 @@ cargo test --manifest-path experiments/Cargo.toml --locked -p gwu-wasm-host
 - [Wasm 房间实验](experiments/wasm-room/README.md)从声明装配独立的 C 和 Haskell 组件。`stdio` 可观察无新输入时的状态推进。另有[私有依赖](experiments/wasm-room/README.md#由父组件选择调用顺序)与[可搬移的离线装配](experiments/wasm-room/README.md#导出离线目录)供验证。
 - [独立组件示例](experiments/wasm-room/standalone/README.md)只需宿主可执行文件、示例装配和支持 Wasm 的 Clang。替换 `command` 后可在同一入口使用 `/negate`，无需取得宿主源码。
 - 在安装 Python 3.11+、`wasm32-wasi-ghc` 与 `wasm32-wasi-clang` 的环境执行 `python3 tools/check-isolation.py --wasm`。脚本先验证公共三包，再只引入 `wasm-host` 和 `wasm-room`，核对临时锁中的外部依赖后重新构建。包含独立组件替换和[多人回环测试](experiments/wasm-room/tests/network.rs)，需要本机 `127.0.0.1` 临时端口。
-- 若环境装有 Godot，可执行 `python3 tools/check-isolation.py --godot`。在前述检查之后，脚本只提取[连接层](client/godot/local_link.gd)与测试脚本，分别运行[管道收发](client/godot/tests/room_link.gd)和[双连接规则同步](client/godot/tests/shared_link.gd)。后者固定宿主、Core 和客户端，分别装配 Haskell 与独立 C 命令实现。
+- [多连接策略](experiments/wasm-room/README.md#由-core-选择收发与授权)由 Core 按需绑定。房主交接、命令权限、动作清单变更和通知对象都可以放在独立 Wasm 组件中。该实验只处理已确认身份的本地连接。
+- 若环境装有 Godot，可执行 `python3 tools/check-isolation.py --godot`。在前述检查之后，脚本只提取[连接层](client/godot/local_link.gd)与测试脚本，分别运行[管道收发](client/godot/tests/room_link.gd)和[双连接规则同步](client/godot/tests/shared_link.gd)。后者使用同一宿主与客户端，依次替换命令、从离线锁切换房主与通知策略、换入无房主的 C 授权组件。
 - [乘方实验](experiments/wasm-powers/README.md) 与 [实数词表实验](experiments/wasm-expressions/README.md) 分别验证 Haskell 解析器与 C 求值器的跨语言协作及动态词表筛选。完整运行实验工作区测试前，需先使用 `wasm32-wasi-ghc` 与 `wasm32-wasi-clang` 编译各实验的 Wasm 模块（缺少产物将导致对应测试失败）：
 
 ```sh

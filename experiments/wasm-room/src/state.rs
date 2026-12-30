@@ -96,15 +96,22 @@ impl Scope {
         matches!(self, Self::Shared)
     }
 
-    pub fn encode(&self, state: &Value) -> Result<Vec<u8>, String> {
+    pub fn visible<'a>(&self, state: &'a Value) -> Result<Option<&'a Value>, String> {
         let value = match self {
-            Self::Stateless => return Ok(Vec::new()),
+            Self::Stateless => return Ok(None),
             Self::Shared => state,
             Self::Field(id) => state
                 .get(id)
                 .ok_or_else(|| format!("缺少状态字段「{id}」"))?,
         };
-        encode_state(value)
+        Ok(Some(value))
+    }
+
+    pub fn encode(&self, state: &Value) -> Result<Vec<u8>, String> {
+        match self.visible(state)? {
+            Some(value) => encode_state(value),
+            None => Ok(Vec::new()),
+        }
     }
 
     pub fn replace(&self, state: &Value, next: Value) -> Result<Value, String> {

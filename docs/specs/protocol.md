@@ -37,6 +37,8 @@
 
 [Shared](../../crates/roomserver/src/shared.rs) 持有一间房和各连接的独立队列。宿主先确认身份，再用 `connect` 或 [TcpRoom::attach](../../crates/roomserver/src/tcp.rs) 接入连接。重接同一身份会使旧句柄和未发队列失效。新连接须重新 `join`，不会接手旧连接的半行输入。连接关闭或宿主主动断开即退出。`rooms` 与 `join` 都不赋予玩家声明自己身份的权限。
 
+[Wasm 收发与授权](../../experiments/wasm-room/README.md#由-core-选择收发与授权) 复用同一套客户端信封。`actor`、`candidate` 和 `members` 由宿主在调用相应策略时填入。玩家载荷中的同名字段仍属于业务数据，宿主不会用它们覆盖这三个参数。
+
 | 消息 | 接收者与顺序 | 计数方式 |
 |---|---|---|
 | `accepted` | 成功提交的请求者收到，先于同次通知 | 消耗房间提交编号，配对一条请求 |

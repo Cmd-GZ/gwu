@@ -120,10 +120,11 @@ def with_godot(tree, env):
     godot_env = {**env, "HOME": str(tree)}
     for key in ("DATA", "CONFIG", "CACHE"):
         godot_env[f"XDG_{key}_HOME"] = str(tree / key.lower())
-    def check(script, binary, marker):
+
+    def check(script, binary, marker, *args):
         result = subprocess.run(
             [godot, "--headless", "--path", project, "--script", "res://" + script,
-             "--", tree / "target/release" / binary, room],
+             "--", tree / "target/release" / binary, *args],
             env=godot_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
         )
         output = result.stdout.decode("utf-8", errors="replace")
@@ -131,23 +132,58 @@ def with_godot(tree, env):
         if result.returncode or "ERROR:" in output or marker not in output:
             raise SystemExit(f"独立客户端连接未通过 {script}")
 
-    check("room_link.gd", "gwu-wasm-room", "GWU_ROOM_LINK_OK")
-    # 双连接验证使用无定时任务的临时配置，精确核对权限、提交编号、通知和清单刷新。
-    config["tasks"] = []
-    config["actions"] = [a for a in config["actions"] if a["id"] in ("set", "run", "move")]
-    core.write_text(json.dumps(config), encoding="utf-8")
+    check("room_link.gd", "gwu-wasm-room", "GWU_ROOM_LINK_OK", room)
+    # 双连接验证的收包、授权和投递均由 Core 选定，宿主只分配两个测试身份。
+    shutil.copyfile(room / "tests/pair.json", core)
     subprocess.run(
         ["cargo", "build", "--locked", "--release", "--example", "pair"],
         cwd=room, env=env, check=True,
     )
-    check("shared_link.gd", "examples/pair", "GWU_SHARED_LINK_OK /swap")
+
+    def pair(command, policy, owner, *, source=room, locked=False):
+        marker = f"GWU_SHARED_LINK_OK {command} {policy} {owner}"
+        lock = [source / "room.lock.json"] if locked else []
+        check("shared_link.gd", "examples/pair", marker, policy, owner, source, *lock)
+
+    pair("/swap", "notify", "first")
     # 固定同一份宿主、Core 和客户端，第二次只替换目录里的命令实现。
     catalog = room / "catalog.json"
     data = json.loads(catalog.read_text(encoding="utf-8"))
     command = next(entry for entry in data["modules"] if entry["id"] == "command")
     command["source"] = {"file": "standalone.wasm"}
     catalog.write_text(json.dumps(data), encoding="utf-8")
-    check("shared_link.gd", "examples/pair", "GWU_SHARED_LINK_OK /negate")
+    pair("/negate", "notify", "first")
+    # 只改房主，其他人仍须收到通知。
+    config = json.loads(core.read_text(encoding="utf-8"))
+    owner = next(field for field in config["state"]["fields"] if field["id"] == "owner")
+    owner["initial"] = "second"
+    core.write_text(json.dumps(config), encoding="utf-8")
+    pair("/negate", "notify", "second")
+    # 转让要求通知目标入队，去掉投递组件时同时撤下该动作。
+    config["actions"] = [a for a in config["actions"] if a["id"] != "handoff"]
+    del config["routing"]["send"]
+    core.write_text(json.dumps(config), encoding="utf-8")
+    offline = tree / "offline"
+    subprocess.run(
+        [tree / "target/release/gwu-wasm-room", "export", room, offline], env=env, check=True,
+    )
+    pair("/negate", "private", "second", source=offline, locked=True)
+    # 独立作者只编译一份 C 文件。新策略没有房主概念，任何人都能用掉唯一一次提交。
+    author = tree / "author"
+    author.mkdir()
+    shutil.copyfile(room / "standalone/one_change.c", author / "one_change.c")
+    subprocess.run(
+        [env.get("WASM_CLANG", "wasm32-wasi-clang"), "--target=wasm32", "-std=c11",
+         "-Oz", "-nostdlib", "-fno-builtin", "-Wl,--no-entry,--export-memory",
+         "one_change.c", "-o", "one_change.wasm"], cwd=author, env=env, check=True,
+    )
+    shutil.copyfile(author / "one_change.wasm", room / "one_change.wasm")
+    data["modules"].append({"id": "single", "source": {"file": "one_change.wasm"}})
+    catalog.write_text(json.dumps(data), encoding="utf-8")
+    config["state"]["fields"].remove(owner)
+    config["routing"]["authorize"] = {"module": "single", "field": None}
+    core.write_text(json.dumps(config), encoding="utf-8")
+    pair("/negate", "single", "none")
 
 
 def main():

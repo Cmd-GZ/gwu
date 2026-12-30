@@ -1,6 +1,8 @@
 //! 只用本地 WAT 样本检查装配和响应边界，不需要编译示例客体。
 use std::{fs, path::PathBuf};
 
+#[path = "abi/policies.rs"]
+mod policies;
 #[path = "../support/scratch.rs"]
 mod scratch;
 
@@ -18,6 +20,16 @@ const NULL_REPLY: &str = r#"{"next":null,"payload":null}"#;
 
 // 初始状态含多字节字符。按字节偏移读取参数或时钟（1 或 2），选择原始回复。
 fn guest(info: &str, entry: &str, one: &str, two: &str) -> Vec<u8> {
+    guest_if(
+        info,
+        entry,
+        "(i32.eq (i32.load8_u (i32.add (local.get 0) (local.get 3))) (i32.const 49))",
+        one,
+        two,
+    )
+}
+
+fn guest_if(info: &str, entry: &str, condition: &str, one: &str, two: &str) -> Vec<u8> {
     wat::parse_str(format!(
         r#"(module
             (memory (export "memory") 2)
@@ -32,7 +44,7 @@ fn guest(info: &str, entry: &str, one: &str, two: &str) -> Vec<u8> {
                 (call $copy (local.get 0) (i32.const 0) (i32.const {})))
             (func (export "{entry}") (param i32 i32 i32 i32) (result i32)
                 (if (result i32)
-                    (i32.eq (i32.load8_u (i32.add (local.get 0) (local.get 3))) (i32.const 49))
+                    {condition}
                     (then (call $copy (local.get 0) (i32.const 512) (i32.const {})))
                     (else (call $copy (local.get 0) (i32.const 768) (i32.const {}))))))"#,
         info.len(),
@@ -607,7 +619,11 @@ const CALL: &str = r#"{"call":"part","input":1,"context":null}"#;
 const PORT: &str = r#"{"id":"part","input":"other/v1","output":"other/v1"}"#;
 
 fn parent(requires: &str, call: &str, resume: &str) -> Vec<u8> {
-    let description = STEP.replace("room-json", "room-call").replace(
+    parent_step(STEP, requires, call, resume)
+}
+
+fn parent_step(step: &str, requires: &str, call: &str, resume: &str) -> Vec<u8> {
+    let description = step.replace("room-json", "room-call").replace(
         r#""preview":true"#,
         &format!(r#""preview":true,"requires":[{requires}]"#),
     );

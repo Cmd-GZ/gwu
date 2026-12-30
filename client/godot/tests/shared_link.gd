@@ -69,7 +69,10 @@ func _connect_peer(port: int, log: Array, commands: Array):
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	var child := OS.execute_with_pipe(args[0], [args[1]], true)
+	# 测试场景仅供断言。宿主从 Core 读取策略，客户端不传身份。
+	var policy := args[1]
+	var expected_owner := args[2]
+	var child := OS.execute_with_pipe(args[0], args.slice(3), true)
 	if child.is_empty():
 		_fail("无法启动双连接测试宿主")
 		return
@@ -88,38 +91,91 @@ func _run() -> void:
 		_fail("两条连接看到的命令不同")
 		return
 	var command: String = commands.front()
-	var result := [9.0, 2.0] if command == "/swap" else [-2.0, -9.0]
-	var moved := [result[0] + 3.0, result[1] - 4.0]
-	# 权限拒绝和预览都不能关掉动作、占用编号或向其他人发送通知。
-	second.send_action("set", [2, 9])
-	second.send_action("run", command)
-	while a.size() < 2 or b.size() < 3:
-		await process_frame
-	first.send_action("run", command, true)
-	first.send_action("run", command)
-	first.send_action("run", command)
-	while a.size() < 6 or b.size() < 5:
-		await process_frame
-	# 交换动作刚刚关闭。另一玩家按刷新后的清单使用带私有依赖的动作。
-	second.send_action("move", {"x":3, "y":-4})
-	while a.size() < 7 or b.size() < 6:
-		await process_frame
-	var opened := ["pair", ["set", "run", "move"]]
-	var changed := ["pair", ["set", "move"]]
-	var denied := ["rejected", "run", null, null]
-	if a != [
-			opened, ["notice", "set", 1.0, [2.0, 9.0]], ["preview", "run", null, result],
-			["accepted", "run", 2.0, result], changed, denied, ["notice", "move", 3.0, moved],
-	] or b != [
-			opened, ["accepted", "set", 1.0, [2.0, 9.0]], denied,
-			["notice", "run", 2.0, result], changed, ["accepted", "move", 3.0, moved],
-	] or not first.pending.is_empty() or not second.pending.is_empty():
-		_fail("回执、权限与清单不同步 " + str([a, b]))
-		return
+	var expected: Dictionary
+	if policy == "single":
+		expected = await _one_change(first, second, a, b)
+	else:
+		expected = await _owner_policy(first, second, a, b, command, expected_owner, policy == "private")
 	first.close()
 	second.close()
-	if child.stdio.get_line() != "closed [%d,%d]" % moved:
+	if expected.is_empty():
+		_fail("回执、权限与清单不同步 " + str([a, b]))
+		return
+	var final_state: String = child.stdio.get_line()
+	if (not final_state.begins_with("closed ") or
+			JSON.parse_string(final_state.trim_prefix("closed ")) != expected):
 		_fail("宿主没有正确清理两个连接或状态不符")
 		return
-	print("GWU_SHARED_LINK_OK ", command)
+	print("GWU_SHARED_LINK_OK ", command, " ", policy, " ", expected_owner)
 	quit(0)
+
+
+func _one_change(first, second, a: Array, b: Array) -> Dictionary:
+	# 先失败，再预览，最后一人提交，另一人不能再用先前的清单提交。
+	first.send_action("set", [1000001, 0])
+	first.send_action("set", [8, 7], true)
+	while not first.pending.is_empty():
+		await process_frame
+	second.send_action("set", [2, 9])
+	var closed := ["pair", []]
+	while not a.has(closed) or not b.has(closed):
+		await process_frame
+	first.send_action("set", [8, 7])
+	while not first.pending.is_empty():
+		await process_frame
+	var opened := ["pair", ["set", "run", "move"]]
+	var denied := ["rejected", "set", null, null]
+	if (a != [opened, denied, ["preview", "set", null, [8.0, 7.0]], closed, denied] or
+			b != [opened, ["accepted", "set", 1.0, [2.0, 9.0]], closed]):
+		return {}
+	return {"position":[2.0, 9.0]}
+
+
+func _owner_policy(first, second, a: Array, b: Array, command: String,
+		expected_owner: String, private_only: bool) -> Dictionary:
+	var result := [9.0, 2.0] if command == "/swap" else [-2.0, -9.0]
+	var moved := [result[0] + 3.0, result[1] - 4.0]
+	var reversed_roles := expected_owner == "second"
+	var owner = second if reversed_roles else first
+	var peer = first if reversed_roles else second
+	var owner_log := b if reversed_roles else a
+	var peer_log := a if reversed_roles else b
+	var padded := "  " + command + " "
+	# 权限拒绝和预览都不能关掉动作、占用编号或向其他人发送通知。
+	peer.send_action("set", [2, 9])
+	peer.send_action("run", padded)
+	while not peer.pending.is_empty():
+		await process_frame
+	owner.send_action("run", padded, true)
+	owner.send_action("run", padded)
+	owner.send_action("run", padded)
+	var changed := ["pair", ["set", "move"]]
+	while not owner.pending.is_empty() or not peer_log.has(changed):
+		await process_frame
+	# run 刚刚关闭。另一玩家按刷新后的清单使用带私有依赖的动作。
+	peer.send_action("move", {"x":3, "y":-4})
+	while not peer.pending.is_empty():
+		await process_frame
+	# 等同一条连接上的后续回执，确认前一条通知已到达或确实未发送。
+	owner.send_action("set", [0, 0], true)
+	while not owner.pending.is_empty():
+		await process_frame
+	var opened := ["pair", ["set", "run", "move"]]
+	if not private_only:
+		opened[1].append("handoff")
+	var denied := ["rejected", "run", null, null]
+	var expected_owner_log := [
+			opened, ["notice", "set", 1.0, [2.0, 9.0]], ["preview", "run", null, result],
+			["accepted", "run", 2.0, result], changed, denied, ["notice", "move", 3.0, moved],
+			["preview", "set", null, [0.0, 0.0]],
+	]
+	var expected_peer_log := [
+			opened, ["accepted", "set", 1.0, [2.0, 9.0]], denied,
+			["notice", "run", 2.0, result], changed, ["accepted", "move", 3.0, moved],
+	]
+	if private_only:
+		expected_owner_log = expected_owner_log.filter(func(e): return e[0] != "notice")
+		expected_peer_log = expected_peer_log.filter(func(e): return e[0] != "notice")
+	if owner_log != expected_owner_log or peer_log != expected_peer_log:
+		return {}
+	return {"owner":expected_owner, "position":moved}

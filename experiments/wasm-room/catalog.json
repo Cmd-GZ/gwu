@@ -2,7 +2,8 @@
   "version": 1,
   "defaults": [
     { "slot": "motion", "module": "turn" },
-    { "slot": "vertical", "module": "advance" }
+    { "slot": "vertical", "module": "advance" },
+    { "slot": "delivery", "module": "notify" }
   ],
   "modules": [
     { "id": "store", "source": { "file": "target/guests/set.wasm" } },
@@ -12,6 +13,10 @@
     { "id": "point", "source": { "file": "target/guests/point.wasm" } },
     { "id": "shift", "source": { "file": "target/guests/shift.wasm" } },
     { "id": "advance", "source": { "file": "target/guests/advance.wasm" } },
-    { "id": "retreat", "source": { "file": "target/guests/retreat.wasm" } }
+    { "id": "retreat", "source": { "file": "target/guests/retreat.wasm" } },
+    { "id": "trim", "source": { "file": "target/guests/receive.wasm" } },
+    { "id": "once", "source": { "file": "target/guests/authorize.wasm" } },
+    { "id": "notify", "source": { "file": "target/guests/send.wasm" } },
+    { "id": "transfer", "source": { "file": "target/guests/handoff.wasm" } }
   ]
 }

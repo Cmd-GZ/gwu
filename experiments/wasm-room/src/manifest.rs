@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::{
-    Bundle, Modules, adapter,
+    Bundle, Modules, Policies, adapter,
+    routing::Phase,
     state::{Scope, State, encode_state},
 };
 use gwu_framework::{Core, Defaults, Interface, Route, Source};
@@ -32,6 +33,20 @@ struct Declaration {
     actions: Vec<Action>,
     #[serde(default, deserialize_with = "json::objects")]
     tasks: Vec<Task>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "routing"
+    )]
+    routing: BTreeMap<Phase, Private>,
+}
+
+fn routing<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<Phase, Private>, D::Error> {
+    let hooks: BTreeMap<Phase, Private> = json::object(d)?;
+    if hooks.is_empty() {
+        return Err(serde::de::Error::custom("routing 至少需要一个策略绑定"));
+    }
+    Ok(hooks)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,11 +95,11 @@ struct Selection {
     #[serde(default, skip_serializing_if = "Scope::is_shared")]
     field: Scope,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    uses: BTreeMap<String, Option<Child>>,
+    uses: BTreeMap<String, Option<Private>>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Child(#[serde(deserialize_with = "json::object")] Selection);
+struct Private(#[serde(deserialize_with = "json::object")] Selection);
 
 // 允许省略 module 或 default，显式 null 不能代替有效标识。
 fn named<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -282,9 +297,22 @@ impl Loader<'_> {
         &mut self,
         actions: &mut [Action],
         tasks: &mut [Task],
+        routing: &mut BTreeMap<Phase, Private>,
         id: &str,
         registry: &mut Modules,
-    ) -> Result<Core, String> {
+    ) -> Result<(Core, Policies), String> {
+        let mut policies = Policies::default();
+        let preview = actions.iter().any(|a| a.preview);
+        for (&phase, selection) in routing {
+            let path = format!("Core「{id}」routing.{}", phase.name());
+            if actions.is_empty() {
+                return Err(format!("{path} 需要至少一个动作"));
+            }
+            let binding = self.bind(&mut selection.0, &path, 1)?;
+            policies
+                .bind(phase, binding, preview)
+                .map_err(|e| format!("{path}，{e}"))?;
+        }
         // 同一个实现可以在不同位置拥有不同的私有绑定。只共享编译代码。
         let mut select = |item: &mut Selection, path: &str| -> Result<String, String> {
             let binding = self.bind(item, path, 1)?;
@@ -331,7 +359,7 @@ impl Loader<'_> {
                 }
             };
         }
-        Ok(core)
+        Ok((core, policies))
     }
 }
 
@@ -362,10 +390,11 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
         initial: &initial,
         count: 0,
     };
-    let core = loader
+    let (core, policies) = loader
         .assemble(
             &mut snapshot.core.actions,
             &mut snapshot.core.tasks,
+            &mut snapshot.core.routing,
             &snapshot.core.id,
             &mut registry,
         )
@@ -388,14 +417,20 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
         registry,
         core,
         initial,
+        policies,
         snapshot: text,
     };
     // 校验整条链，并让客户端的实际解码器读取最终清单。入口元数据被包装进
     // joined.actions 后比在模块描述中更深，单独解码描述并不足够。
     let name = snapshot.core.id;
-    bundle
-        .open(&name)?
-        .handle(Request::Join { room: name })
-        .map_err(|e| format!("无法读回入房清单，{e}"))?;
+    if bundle.policies.is_empty() {
+        bundle
+            .open(&name)?
+            .handle(Request::Join { room: name })
+            .map_err(|e| format!("无法读回入房清单，{e}"))?;
+    } else {
+        // Shared 在创建时按实际收发策略编码并回读一次入房清单。
+        bundle.open_routed(&name, Default::default())?;
+    }
     Ok(bundle)
 }

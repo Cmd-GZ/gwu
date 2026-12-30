@@ -4,7 +4,7 @@
 
 ## 复现
 
-作者只需本目录的三个文件、已编译的 `gwu-wasm-room`、可信的向量示例目录，以及 Python 3、支持 wasm32 的 Clang 和 wasm-ld。组件不依赖 libc 或 WASI。以已有构建产物为例，在 `experiments/wasm-room` 运行
+验证命令替换只需本目录的 `command.c` 和 `verify.py`、已编译的 `gwu-wasm-room`、可信的向量示例目录，以及 Python 3、支持 wasm32 的 Clang 和 wasm-ld。组件不依赖 libc 或 WASI。以已有构建产物为例，在 `experiments/wasm-room` 运行
 
 ```sh
 python3 standalone/verify.py ../target/release/gwu-wasm-room .
@@ -20,6 +20,21 @@ python3 standalone/verify.py ../target/release/gwu-wasm-room .
 clang --target=wasm32 -std=c11 -Oz -nostdlib -fno-builtin \
   -Wl,--no-entry,--export-memory command.c -o command.wasm
 ```
+
+## 替换授权策略
+
+[one_change.c](one_change.c) 单独演示怎样给多人房间换规则。它允许任意已加入的玩家提交一次，返回 `{"payload":{"allow":true,"actions":[]}}`。房间在首个成功提交后向所有人刷新空清单。失败或预览不会关闭动作。组件无须保存计数，也不读取房主字段。
+
+在本目录执行以下命令。
+
+```sh
+clang --target=wasm32 -std=c11 -Oz -nostdlib -fno-builtin \
+  -Wl,--no-entry,--export-memory one_change.c -o one_change.wasm
+```
+
+将产物放在房间目录根部，向 `catalog.json` 的 `modules` 追加 `{"id":"single","source":{"file":"one_change.wasm"}}`。在 Core 中把 `routing.authorize` 绑定为 `{"module":"single","field":null}`。这项策略对房间开放的**所有动作**生效。若房间仍有转让、管理等动作，应先确认确实要向所有人开放。
+
+仓库根目录的 `python3 tools/check-isolation.py --godot` 会单独复制这份 C 文件再编译。它用[测试房间](../tests/pair.json)撤下交接、房主字段和通知后装配新策略，以两个真实连接验证。该项使用 `open_routed`，单连接 `stdio` 会拒绝带策略的 Core。接口与执行顺序见[收发与授权](../README.md#由-core-选择收发与授权)。
 
 ## 当前实验接口 room-json/v1
 

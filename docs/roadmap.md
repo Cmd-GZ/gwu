@@ -24,7 +24,8 @@
 | 单动作多字段输入 | [结构化输入测试](../crates/roomserver/tests/structured_input.rs) 按动作元数据构造多字段载荷，处理器统一校验坐标轴与位移并从房间读取权威起点；预览与提交走同一处理路径。 |
 | 多控件共用协议与收发隔离 | [投递测试](../crates/roomserver/tests/delivery.rs) 按刷新后的公开格式解码预览和回执，覆盖内置与独立发包实现。[Godot 管道测试](../client/godot/tests/room_link.gd) 通过同一入口向真实 Wasm 房间提交向量、文本及多字段对象，另用原始 JSON 行检查极小数和错误响应。 |
 | 多玩家共享一间房 | [TCP 回环测试](../experiments/wasm-room/tests/network.rs) 用四条连接分别核对队内通知、单发和全房广播，另覆盖半行输入、旧句柄失效、同名重接、定时广播超额后的断连清理和无人在线时的推进。[调度测试](../crates/roomserver/tests/tcp.rs) 和[限额测试](../crates/roomserver/tests/limits.rs) 区分未获写出机会的连接与真正的积压，覆盖同轮多批和空房超长事件。 |
-| 局内授权与规则生效 | [权限测试](../crates/roomserver/tests/permissions.rs) 用同一策略验证不同房间身份、房主交接、命令与设置入口、禁止自我授权及整项拒绝。[双连接测试](../client/godot/tests/shared_link.gd) 在真实 Godot 连接上核对回执、通知、规则刷新和过期请求的顺序。 |
+| 局内授权与规则生效 | [权限测试](../crates/roomserver/tests/permissions.rs) 验证不同房间身份、命令与设置共用策略及整项拒绝。[Wasm 策略测试](../experiments/wasm-room/tests/routing.rs) 验证房主交接、私有通知、旧入口拒绝绕过和锁定恢复。[异常样本](../experiments/wasm-room/tests/abi/policies.rs) 检查策略及子调用不能写入状态或更改宿主限额。 |
+| 更换多人房间策略 | [五轮双连接测试](../client/godot/tests/shared_link.gd) 用同一测试宿主和 Godot 连接层，验证 Haskell 房主策略、离线锁中的不同收件范围和[独立 C 策略](../experiments/wasm-room/standalone/one_change.c)。Core 可去掉房主字段。客户端仍按原协议处理通知、规则刷新和过期提交。 |
 | 按字段限定状态访问 | [Wasm 装配测试](../experiments/wasm-room/tests/bundles.rs) 将同一份模块二进制分别绑定至两个不同状态字段，同时验证无状态输入组件在三种不同状态声明的房间中复用。[ABI 异常测试](../experiments/wasm-room/tests/abi.rs) 验证拒绝越权写入与跨字段整体回滚。 |
 | 脱离表达式的跨语言装配 | [独立组件实验](../experiments/wasm-room/standalone/README.md) 仅用现有宿主和示例包验证 C 版命令替换。[双连接测试](../client/godot/tests/shared_link.gd) 在同一客户端上分别使用 Haskell 的 `/swap` 和替换后新增的 `/negate`。[字节流测试](../experiments/wasm-host/tests/byte_route.rs) 另行验证非 JSON 数据。 |
 | 父组件私有依赖 | [平移测试](../experiments/wasm-room/tests/private_calls.rs) 让 Haskell 父组件按位移决定调用哪份 C 实现、是否跳过或复用某个绑定。子组件失败、父组件恢复后拒绝或另一个状态字段碰巧同值时均保持整步回滚。 |
@@ -41,7 +42,7 @@
 
 ## 后续推进顺序
 
-1. **继续按实际调用方校验边界。** 已有三种组合可用来对照，分别是进程内直接调用、声明串联和 Wasm 私有子调用。新增组件时先判断能否在现有接口内完成局部替换。一般化的接口层级、正式 ABI 和分仓方式仍待定。
+1. **继续按实际调用方校验边界。** [收发与授权实验](../experiments/wasm-room/README.md#由-core-选择收发与授权) 已复用普通步骤和私有子调用。下一项可用带参数的局内变更检查权限、参数校验与客户端清单能否一起生效。当前公共 `Ruleset` 只选择动作子集，通用参数格式、正式 ABI 和分仓方式仍待定。
 2. **区分本地验证与对外托管。** [本机测量](../experiments/wasm-room/README.md#代码缓存与实例复用)支持在同一进程里复用已验证的装配。离线目录另行解决跨进程搬移。下一步可按实际负载判断是否需要磁盘缓存。公开托管还需要独立验证身份来源、执行配额、隔离与失败恢复。
 3. **推进正式数学模块与完整对局验收**：对照完整语法覆盖、错误定位、数值语义及目标设备开销，再敲定正式默认解析器与求值器选型。在继续扩展图形客户端与完整对局玩法前，需先定义涵盖加入房间、规则生效、对局状态演化与退出的完整验收场景。
 

@@ -28,3 +28,7 @@ build_step() {
 build_step Swap swap
 build_step Point point
 build_step Shift shift -optl-Wl,--export=gwu_resume_v1
+build_step Receive receive
+build_step Authorize authorize
+build_step Send send
+build_step Handoff handoff

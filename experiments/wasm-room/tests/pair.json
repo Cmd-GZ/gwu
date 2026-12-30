@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "id": "pair",
+  "state": {
+    "fields": [
+      { "id": "position", "format": "vec2i/v1", "initial": [0, 0] },
+      { "id": "owner", "format": "owner/v1", "initial": "first" }
+    ]
+  },
+  "routing": {
+    "receive": { "module": "trim", "field": null },
+    "authorize": { "module": "once", "field": "owner" },
+    "send": { "default": "delivery", "field": null }
+  },
+  "actions": [
+    {
+      "id": "set", "input": "vec2i/v1", "output": "vec2i/v1", "preview": true,
+      "steps": [{ "module": "store", "field": "position" }]
+    },
+    {
+      "id": "run", "input": "command/v1", "output": "vec2i/v1", "preview": true,
+      "steps": [
+        { "module": "command", "field": "position" },
+        { "module": "store", "field": "position" }
+      ]
+    },
+    {
+      "id": "move", "input": "point/v1", "output": "vec2i/v1", "preview": true,
+      "steps": [{
+        "module": "shift", "field": "position",
+        "uses": {
+          "x": { "module": "advance", "field": "position" },
+          "y": { "default": "vertical", "field": "position" }
+        }
+      }]
+    },
+    {
+      "id": "handoff", "input": "owner/v1", "output": "owner/v1", "preview": true,
+      "steps": [{ "module": "transfer", "field": "owner" }]
+    }
+  ]
+}
