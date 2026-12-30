@@ -36,11 +36,21 @@ impl Task<u64, Value> for Echo {
 }
 
 impl Routing<u64> for Echo {
+    fn authorize(
+        &self,
+        _: &Context,
+        _: &u64,
+        _: &u64,
+        result: &Value,
+    ) -> Result<Option<Ruleset<Value>>, String> {
+        Ok((result == "refresh").then(|| Ruleset::only(&["echo"])))
+    }
+
     fn plan(&self, ctx: &Context, _: &u64, _: &u64, result: Value) -> Result<Plan, String> {
         let mut plan = Plan::reply(Value::Null);
         match result.as_str() {
             Some("reply") => plan.reply = json!("r".repeat(1024)),
-            Some("refresh") => plan.rules = Some(Ruleset::only(&["echo"])),
+            Some("refresh") => (),
             Some("bad") => {
                 plan.notices = vec![("a".into(), json!(1)), ("offline".into(), json!(2))]
             }
@@ -179,12 +189,14 @@ fn revealing_an_invalid_public_format_rejects_the_whole_rule_change() -> Result<
                 _ => Ok((input, output)),
             }
         }
-        fn plan(&self, _: &Context, _: &u64, _: &u64, result: Value) -> Result<Plan, String> {
-            let mut plan = Plan::reply(Value::Null);
-            if let Some(action) = result.as_str() {
-                plan.rules = Some(Ruleset::only(&[action]));
-            }
-            Ok(plan)
+        fn authorize(
+            &self,
+            _: &Context,
+            _: &u64,
+            _: &u64,
+            result: &Value,
+        ) -> Result<Option<Ruleset<Value>>, String> {
+            Ok(result.as_str().map(|action| Ruleset::only(&[action])))
         }
     }
     let mut registry = Registry::default();
@@ -196,7 +208,7 @@ fn revealing_an_invalid_public_format_rejects_the_whole_rule_change() -> Result<
             .map(|id| Route::new(id, "echo", fmt.clone()))
             .into(),
     );
-    let open = |rules: &Ruleset| {
+    let open = |rules: &Ruleset<Value>| {
         Shared::new(
             "r",
             registry.open(&core, rules, 0)?,

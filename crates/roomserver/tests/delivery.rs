@@ -39,12 +39,21 @@ impl Routing<State> for Messages {
         }))
     }
 
-    fn plan(&self, ctx: &Context, _: &State, _: &State, result: Value) -> Result<Plan, String> {
+    fn authorize(
+        &self,
+        ctx: &Context,
+        _: &State,
+        _: &State,
+        _: &Value,
+    ) -> Result<Option<Ruleset<Value>>, String> {
+        // 只发一次公告。刷新后的标记仍应公布玩家看到的格式。
+        Ok((ctx.action == "announce").then(|| Ruleset::only(&["mark"])))
+    }
+
+    fn plan(&self, _: &Context, _: &State, _: &State, result: Value) -> Result<Plan, String> {
         let (reply, notices) = serde_json::from_value(result).map_err(|e| e.to_string())?;
         Ok(Plan {
             notices,
-            // 只发一次公告。刷新后的标记仍应公布玩家看到的格式。
-            rules: (ctx.action == "announce").then(|| Ruleset::only(&["mark"])),
             ..Plan::reply(reply)
         })
     }

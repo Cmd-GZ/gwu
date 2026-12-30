@@ -29,6 +29,12 @@ struct Declaration {
         deserialize_with = "json::object"
     )]
     state: State,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "parameters"
+    )]
+    parameters: Option<Private>,
     #[serde(default, deserialize_with = "json::objects")]
     actions: Vec<Action>,
     #[serde(default, deserialize_with = "json::objects")]
@@ -39,6 +45,14 @@ struct Declaration {
         deserialize_with = "routing"
     )]
     routing: BTreeMap<Phase, Private>,
+}
+
+fn parameters<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Private>, D::Error> {
+    let validator = Private::deserialize(d)?;
+    if !matches!(validator.0.field, Scope::Field(_)) {
+        return Err(serde::de::Error::custom("parameters 需要绑定具名状态字段"));
+    }
+    Ok(Some(validator))
 }
 
 fn routing<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<Phase, Private>, D::Error> {
@@ -57,6 +71,8 @@ struct Action {
     output: String,
     #[serde(default)]
     preview: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    publish_parameters: bool,
     #[serde(deserialize_with = "json::objects")]
     steps: Vec<Selection>,
 }
@@ -217,6 +233,7 @@ struct Loader<'a> {
     locked: bool,
     cache: &'a mut Cache,
     state: &'a State,
+    parameter_scope: Option<Scope>,
     initial: &'a serde_json::Value,
     count: usize,
 }
@@ -281,7 +298,7 @@ impl Loader<'_> {
             .inputs
             .load(file, MAX_MODULE)
             .map_err(|e| format!("{context}，{e}"))?;
-        adapter::bind(
+        let mut binding = adapter::bind(
             self.cache,
             bytes,
             &name,
@@ -290,7 +307,12 @@ impl Loader<'_> {
             item.field.clone(),
             children,
         )
-        .map_err(|e| format!("{context}，{}，{e}", file.file))
+        .map_err(|e| format!("{context}，{}，{e}", file.file))?;
+        // 与模块名和调用位置无关。包括嵌套子调用、任务与同一模块的不同绑定。
+        if self.parameter_scope.as_ref() == Some(&item.field) {
+            binding.protect_parameters();
+        }
+        Ok(binding)
     }
 
     fn assemble(
@@ -298,9 +320,25 @@ impl Loader<'_> {
         actions: &mut [Action],
         tasks: &mut [Task],
         routing: &mut BTreeMap<Phase, Private>,
+        parameters: Option<&mut Private>,
         id: &str,
         registry: &mut Modules,
     ) -> Result<(Core, Policies), String> {
+        const PARAMETERS: &str = "parameters";
+        let parameter_format = if let Some(validator) = parameters {
+            let path = format!("Core「{id}」parameters");
+            let binding = self.bind(&mut validator.0, &path, 1)?;
+            let format = self
+                .state
+                .format(&validator.0.field)?
+                .ok_or("缺少局内参数格式")?;
+            binding
+                .register_parameters(registry, PARAMETERS, format, self.initial)
+                .map_err(|e| format!("{path}，{e}"))?;
+            Some(format)
+        } else {
+            None
+        };
         let mut policies = Policies::default();
         let preview = actions.iter().any(|a| a.preview);
         for (&phase, selection) in routing {
@@ -314,12 +352,20 @@ impl Loader<'_> {
                 .map_err(|e| format!("{path}，{e}"))?;
         }
         // 同一个实现可以在不同位置拥有不同的私有绑定。只共享编译代码。
-        let mut select = |item: &mut Selection, path: &str| -> Result<String, String> {
-            let binding = self.bind(item, path, 1)?;
-            binding
-                .register(registry, self.count)
-                .map_err(|e| format!("{path}，{e}"))
-        };
+        let mut select =
+            |item: &mut Selection, path: &str, publish: bool| -> Result<String, String> {
+                let mut binding = self.bind(item, path, 1)?;
+                if publish {
+                    let format =
+                        parameter_format.ok_or_else(|| format!("{path} 未声明局内参数"))?;
+                    binding
+                        .publish_parameters(format)
+                        .map_err(|e| format!("{path}，{e}"))?;
+                }
+                binding
+                    .register(registry, self.count)
+                    .map_err(|e| format!("{path}，{e}"))
+            };
         let mut routes = Vec::new();
         for action in actions {
             let path = format!("Core「{id}」动作「{}」", action.id);
@@ -334,15 +380,18 @@ impl Loader<'_> {
             };
             let mut route = Route::new(
                 &action.id,
-                select(first, &format!("{path} 步骤 1"))?,
+                select(first, &format!("{path} 步骤 1"), action.publish_parameters)?,
                 interface,
             );
             for (i, step) in rest.iter_mut().enumerate() {
-                route = route.then(select(step, &format!("{path} 步骤 {}", i + 2))?);
+                route = route.then(select(step, &format!("{path} 步骤 {}", i + 2), false)?);
             }
             routes.push(route);
         }
         let mut core = Core::new(id, routes);
+        if parameter_format.is_some() {
+            core = core.with_parameters(PARAMETERS);
+        }
         for (index, task) in tasks.iter_mut().enumerate() {
             core = match task {
                 Task::Published {
@@ -351,11 +400,11 @@ impl Loader<'_> {
                     output,
                 } => {
                     let path = format!("Core「{id}」事件流「{stream}」");
-                    core.with_task(stream, select(source, &path)?, output)
+                    core.with_task(stream, select(source, &path, false)?, output)
                 }
                 Task::Internal { source } => {
                     let path = format!("Core「{id}」内部定时任务 {}", index + 1);
-                    core.with_internal_task(select(source, &path)?)
+                    core.with_internal_task(select(source, &path, false)?)
                 }
             };
         }
@@ -387,6 +436,7 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
         locked,
         cache,
         state: &snapshot.core.state,
+        parameter_scope: snapshot.core.parameters.as_ref().map(|p| p.0.field.clone()),
         initial: &initial,
         count: 0,
     };
@@ -395,6 +445,7 @@ pub(super) fn load(root: &Path, lock: Option<&Path>, cache: &mut Cache) -> Resul
             &mut snapshot.core.actions,
             &mut snapshot.core.tasks,
             &mut snapshot.core.routing,
+            snapshot.core.parameters.as_mut(),
             &snapshot.core.id,
             &mut registry,
         )

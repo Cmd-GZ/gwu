@@ -16,9 +16,21 @@
 
 提交前必须按**当前生效的权限**校验整项变更请求，候选规则不得反过来为本次变更自身授权。一旦校验失败，原规则、已公布的动作清单、逻辑时钟、房间状态与提交编号均保持不变；即便客户端界面仍残留旧选项，房间也必须依据当前生效规则核验后续请求。
 
-**当前实现状态**采用公开动作子集作为 `Ruleset`。单连接可通过 [`Session::set_rules`](../../crates/roomserver/src/lib.rs) 切换。多连接由房间选定的可信策略生成候选变更。[Shared](../../crates/roomserver/src/shared.rs) 核对接收者与输出限额，`Framework` 核对动作范围，通过后才统一提交状态、规则及编号。已加入的连接收到新 `joined` 清单。关闭全部公开动作后，定时任务仍可推进。
+## 当前原型如何提交规则
 
-[局内权限测试](../../crates/roomserver/tests/permissions.rs) 把房主与限时放在该房间自己的状态中，设置和命令共用同一授权判断。房主交接、限时数值和命令前缀都没有进入公共协议。[Wasm 策略实验](../../experiments/wasm-room/README.md#由-core-选择收发与授权) 将原角色和同一字段的候选值分开交给授权组件。另一种装配直接移除房主，由全房共享一次成功提交。表达式词表仍由[可选表达式库](../../experiments/expressions/src/pipelines.rs)筛选。独立的 `Permission` 组件接口尚未定稿。
+[`Ruleset<P>`](../../crates/framework/src/lib.rs) 可以选择开放动作，也可以附带一份有格式标识的参数。每间房的生效值只存在于自己的状态中。`Core` 选定的参数处理器负责解释参数并生成新状态。框架核对格式和动作范围，保留原有的整步提交机制。
+
+| 请求 | 动作子集 | 房间参数 |
+|---|---|---|
+| `Ruleset::only(&[])` | 关闭所有玩家动作，时钟继续 | 保留 |
+| `Ruleset::parameters(format, value)` | 保留当前子集，仅在已有房间中可用 | 交给处理器 |
+| `Ruleset::only(&ids).with_parameters(format, value)` | 选择指定子集 | 同步交给处理器，任一项出错则全部拒绝 |
+
+开房时必须用 `all` 或 `only` 明确选择动作。未绑定参数处理器的房间仍能照常运行，但会拒绝参数变更。原生实现可以约定接收局部更新或完整值。[框架测试](../../crates/framework/tests/parameters.rs) 另行验证了无玩家输入时，内部任务仍读取当前参数。
+
+单连接由可信宿主调用 [`Session::set_rules`](../../crates/roomserver/src/lib.rs)。多连接由 [`Shared`](../../crates/roomserver/src/shared.rs) 先向房间授权策略请求决定，再校验候选参数。发包组件此时已能读取校验后的值。宿主确认回执、通知与更新后的清单均满足投递约束，才提交状态、动作子集与编号。只改参数也会向所有已加入的连接刷新 `joined`。
+
+[局内权限测试](../../crates/roomserver/tests/permissions.rs) 让设置和命令共用同一授权判断与限时校验。另一份 [Wasm 测试装配](../../experiments/wasm-room/README.md#局内参数与清单刷新) 允许房主修改位移上限、开放轴或同时修改两项。房主身份、限时、坐标轴与命令前缀均由各房间自己定义。表达式词表仍由[可选表达式库](../../experiments/expressions/src/pipelines.rs)筛选。通用参数结构与独立的 `Permission` 组件接口尚未定稿。
 
 ## 决策层级与生效时机
 

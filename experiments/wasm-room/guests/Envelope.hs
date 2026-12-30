@@ -1,6 +1,6 @@
 -- 仅用于双连接样例。宿主已校验并重编码为紧凑 JSON。按键提取完整的值，
 -- 保留字符串的引号和转义，既不在 payload 中搜身份，也不把数字转为 Double。
-module Envelope (Entry, describe, apply, field, isString, strings) where
+module Envelope (Entry, Fields, describe, apply, object, field, isString, strings) where
 
 import Buffer (runBytes)
 import Control.Monad (void)
@@ -32,6 +32,9 @@ fields :: ReadP Fields
 fields = between (char '{') (char '}') (sepBy pair (char ','))
   where pair = (,) <$> (fst <$> gather quoted) <* char ':' <*> (fst <$> gather value)
 
+object :: String -> Either String Fields
+object = parse fields
+
 field :: String -> Fields -> Either String String
 field key xs = maybe (Left ("missing " ++ key)) Right (lookup (show key) xs)
 
@@ -53,6 +56,6 @@ apply :: (String -> Fields -> Either String String) -> Entry
 apply run = runBytes 16384 $ \offset text -> do
   -- 偏移量以 UTF-8 字节计。只拼接 ASCII 常量和原始 JSON 片段。
   let (state, input) = B.splitAt offset (UTF8.encodeUtf8 text)
-  args <- parse fields (B.unpack input)
+  args <- object (B.unpack input)
   reply <- run (B.unpack state) args
   pure (B.pack ("{\"payload\":" ++ reply ++ "}"))

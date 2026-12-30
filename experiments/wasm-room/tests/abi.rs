@@ -1,6 +1,10 @@
 //! 只用本地 WAT 样本检查装配和响应边界，不需要编译示例客体。
 use std::{fs, path::PathBuf};
 
+#[path = "abi/parameters.rs"]
+mod parameters;
+#[path = "../support/peers.rs"]
+mod peers;
 #[path = "abi/policies.rs"]
 mod policies;
 #[path = "../support/scratch.rs"]

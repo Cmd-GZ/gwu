@@ -59,11 +59,10 @@ impl Context<'_> {
     }
 }
 
-/// 由可信的房间装配生成。仅 reply 返回给请求者。通知和刷新在提交后才发布。
+/// 由可信的房间装配生成。仅 reply 返回给请求者，通知在提交后才发布。
 pub struct Plan {
     pub reply: Value,
     pub notices: Vec<(String, Value)>,
-    pub rules: Option<Ruleset>,
     /// 仅在提交时要求这些已加入者能排入本步给他们的全部消息。
     /// 例如转交职责时，房间可以要求新负责人能排入刷新清单。并不保证网络送达。
     pub require_enqueue: Vec<String>,
@@ -74,7 +73,6 @@ impl Plan {
         Self {
             reply: payload,
             notices: Vec::new(),
-            rules: None,
             require_enqueue: Vec::new(),
         }
     }
@@ -98,6 +96,19 @@ pub trait Routing<S> {
         Ok(payload)
     }
 
+    /// 按操作前的权限核对整项候选动作。返回 Err 拒绝，Ok(None) 放行且保留规则。
+    /// 提议的规则须先通过 Framework 校验，才能供发包组件读取。
+    fn authorize(
+        &self,
+        _ctx: &Context,
+        _current: &S,
+        _candidate: &S,
+        _result: &Value,
+    ) -> Result<Option<Ruleset<Value>>, String> {
+        Ok(None)
+    }
+
+    /// 参数变更已进入候选状态。此处只准备消息，失败时连同变更一起丢弃。
     fn plan(
         &self,
         _ctx: &Context,
@@ -283,6 +294,12 @@ impl<'a, S, R: Routing<S>> Shared<'a, S, R> {
         };
         let input = |current: &S| self.routing.receive(&ctx, current, payload);
         let finish = |candidate: &mut Candidate<S, Value>, id: Option<u64>, result: Value| {
+            let rules =
+                self.routing
+                    .authorize(&ctx, candidate.previous(), candidate.state(), &result)?;
+            if let Some(rules) = &rules {
+                candidate.set_rules(rules)?;
+            }
             let plan = self
                 .routing
                 .plan(&ctx, candidate.previous(), candidate.state(), result)?;
@@ -322,8 +339,7 @@ impl<'a, S, R: Routing<S>> Shared<'a, S, R> {
                     )?;
                 }
             }
-            if let Some(rules) = plan.rules {
-                candidate.set_rules(&rules)?;
+            if rules.is_some() {
                 let refresh = candidate_description(&self.name, candidate, &self.routing)?;
                 if id.is_some() {
                     batch.broadcast(&self.peers, refresh)?;

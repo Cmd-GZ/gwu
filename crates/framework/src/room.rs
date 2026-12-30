@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::{Change, Interface, Module, Ruleset, Task};
+use crate::{Change, Interface, Module, Ruleset, Task, registry::Parameters};
 
 #[derive(Debug, PartialEq)]
 pub struct Offer<P> {
@@ -57,6 +57,7 @@ pub struct Room<'a, S, P> {
     indices: BTreeMap<String, usize>,
     enabled: Vec<bool>,
     jobs: Vec<Job<'a, S, P>>,
+    parameters: Option<Parameters<'a, S, P>>,
     state: S,
     clock: u64,
     last_id: u64,
@@ -66,7 +67,7 @@ pub struct Room<'a, S, P> {
 /// previous 始终指向操作前的状态，即使已经暂存了新规则。
 pub struct Candidate<'r, S, P> {
     room: &'r Room<'r, S, P>,
-    next: &'r Option<S>,
+    next: &'r mut Option<S>,
     enabled: Option<Vec<bool>>,
 }
 
@@ -93,9 +94,16 @@ impl<S, P> Candidate<'_, S, P> {
         self.room.streams()
     }
 
-    /// 核对并暂存整份规则。后续 offers() 使用候选状态与候选规则。
-    pub fn set_rules(&mut self, rules: &Ruleset) -> Result<(), String> {
-        self.enabled = Some(rules.resolve(&self.room.indices)?);
+    /// 先核对完整变更，再覆盖对应候选值。参数更新保留本步先前的动作写入。
+    pub fn set_rules(&mut self, rules: &Ruleset<P>) -> Result<(), String> {
+        let handler = self.room.parameters.as_ref();
+        let enabled = rules.resolve(&self.room.indices, handler.map(|h| h.format.as_str()))?;
+        if let Some(next) = rules.revise(handler, self.state())? {
+            *self.next = Some(next);
+        }
+        if enabled.is_some() {
+            self.enabled = enabled;
+        }
         Ok(())
     }
 }
@@ -107,6 +115,7 @@ impl<'a, S, P> Room<'a, S, P> {
         indices: BTreeMap<String, usize>,
         enabled: Vec<bool>,
         jobs: Vec<Job<'a, S, P>>,
+        parameters: Option<Parameters<'a, S, P>>,
         state: S,
     ) -> Self {
         Self {
@@ -115,6 +124,7 @@ impl<'a, S, P> Room<'a, S, P> {
             indices,
             enabled,
             jobs,
+            parameters,
             state,
             clock: 0,
             last_id: 0,
@@ -133,21 +143,24 @@ impl<'a, S, P> Room<'a, S, P> {
         self.clock
     }
 
-    pub fn set_rules(&mut self, rules: &Ruleset) -> Result<(), String> {
+    pub fn set_rules(&mut self, rules: &Ruleset<P>) -> Result<(), String> {
         self.set_rules_checked(rules, |_| Ok(()))
     }
 
     pub fn set_rules_checked<R>(
         &mut self,
-        rules: &Ruleset,
+        rules: &Ruleset<P>,
         check: impl FnOnce(&Candidate<'_, S, P>) -> Result<R, String>,
     ) -> Result<R, String> {
-        let no_write = None;
-        let mut candidate = self.candidate(&no_write);
+        let mut next = None;
+        let mut candidate = self.candidate(&mut next);
         candidate.set_rules(rules)?;
         let result = check(&candidate)?;
         if let Some(enabled) = candidate.enabled {
             self.enabled = enabled;
+        }
+        if let Some(state) = next {
+            self.state = state;
         }
         Ok(result)
     }
@@ -186,7 +199,7 @@ impl<'a, S, P> Room<'a, S, P> {
         !self.jobs.is_empty()
     }
 
-    fn candidate<'r>(&'r self, state: &'r Option<S>) -> Candidate<'r, S, P> {
+    fn candidate<'r>(&'r self, state: &'r mut Option<S>) -> Candidate<'r, S, P> {
         Candidate {
             room: self,
             next: state,
@@ -209,8 +222,8 @@ impl<'a, S, P> Room<'a, S, P> {
         if !slot.interface.preview {
             return Err(format!("动作「{action}」未开放预览"));
         }
-        let change = slot.run(&self.state, prepare(&self.state)?)?;
-        check(&mut self.candidate(&change.next), change.payload)
+        let mut change = slot.run(&self.state, prepare(&self.state)?)?;
+        check(&mut self.candidate(&mut change.next), change.payload)
     }
 
     pub fn submit(&mut self, action: &str, payload: P) -> Result<Receipt<P>, String> {
@@ -227,8 +240,8 @@ impl<'a, S, P> Room<'a, S, P> {
     ) -> Result<R, String> {
         let slot = self.resolve(action)?;
         let id = self.last_id.checked_add(1).ok_or("房间操作编号已耗尽")?;
-        let change = slot.run(&self.state, prepare(&self.state)?)?;
-        let mut candidate = self.candidate(&change.next);
+        let mut change = slot.run(&self.state, prepare(&self.state)?)?;
+        let mut candidate = self.candidate(&mut change.next);
         let result = check(
             &mut candidate,
             Receipt {
@@ -272,7 +285,7 @@ impl<'a, S, P> Room<'a, S, P> {
                 });
             }
         }
-        let result = check(&self.candidate(&step.next), events)?;
+        let result = check(&self.candidate(&mut step.next), events)?;
         if let Some(state) = step.next {
             self.state = state;
         }

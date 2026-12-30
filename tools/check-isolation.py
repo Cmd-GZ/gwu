@@ -185,6 +185,10 @@ def with_godot(tree, env):
     core.write_text(json.dumps(config), encoding="utf-8")
     pair("/negate", "single", "none")
 
+    # 保留同一份宿主和连接代码，改用参数房间。检查清单更新前已经发出的旧输入。
+    shutil.copyfile(room / "tests/parameters.json", core)
+    pair("motion/v1", "bounds", "first")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

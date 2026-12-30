@@ -231,17 +231,17 @@ cargo run --release --locked --example reuse
 | 位置与调用时机 | 输入 → 输出 | 状态段与参数 | 返回值 |
 |---|---|---|---|
 | `receive`，动作开放性检查之后、动作步骤之前 | `gwu.receive/v1` → `gwu.input/v1` | 原状态和 `{actor, action, payload}` | 交给动作第一步的新载荷 |
-| `authorize`，动作生成候选结果之后 | `gwu.authorize/v1` → `gwu.decision/v1` | 原状态和 `{actor, action, result, candidate?}` | `{allow, actions?}` |
-| `send`，授权通过后、提交前 | `gwu.send/v1` → `gwu.delivery/v1` | 候选状态和 `{actor, action, result, members}` | `{reply, notices?, require_enqueue?}` |
+| `authorize`，动作生成候选结果之后 | `gwu.authorize/v1` → `gwu.decision/v1` | 原状态和 `{actor, action, result, candidate?}` | `{allow, actions?, parameters?}` |
+| `send`，授权与规则校验通过后、提交前 | `gwu.send/v1` → `gwu.delivery/v1` | 包含新参数的候选状态和 `{actor, action, result, members}` | `{reply, notices?, require_enqueue?}` |
 
 - `actor` 取自连接，`members` 只列已加入的身份。`candidate` 与原状态段严格使用同一字段范围。无状态时省略该键，字段值为 JSON 空值时保留 `"candidate": null`。策略和它们的私有依赖都只读，返回 `next` 会拒绝整次操作。
-- `allow` 必须是布尔值。拒绝时不调用 `send`。`actions` 是拟开放的完整动作列表，省略表示保留原规则，`[]` 关闭所有玩家动作，但不停止时钟。重复动作、未声明动作和 `null` 无效。需要在执行动作前拒绝的输入可在 `receive` 拦截。
+- `allow` 必须是布尔值。拒绝时不调用 `send`。`actions` 是拟开放的完整动作列表，省略表示保留当前动作子集，`[]` 关闭所有玩家动作，但不停止时钟。重复动作、未声明动作和 `null` 无效。`parameters` 可以单独变更，也可与 `actions` 一并变更。需要在执行动作前拒绝的输入可在 `receive` 拦截。
 - `reply` 发给本人。`notices` 是 `{to, payload}` 的列表，每次提交每人至多一条。`require_enqueue` 列出提交时必须能排入本步消息的身份，不能保证网络送达。预览核对目标和规则，只返回预览结果，不预留队列。回执、通知与清单刷新的顺序见[多连接协议](../../docs/specs/protocol.md#多连接与主动通知)。
 - 公开格式仍由动作声明，收发组件须维持该约定。只有选定的策略位置能提出相应请求，普通动作结果中同名的 `actions` 或 `notices` 只是数据。此实验不处理进房、认证、定时广播的改写，也没有授予宿主管理权的字段。
 
 [收包示例](guests/Receive.hs) 去掉命令两端的 ASCII 空格。[授权示例](guests/Authorize.hs) 只允许原房主使用一次命令，成功后仅开放 `set` 和 `move`。[交接动作](guests/Handoff.hs) 提出新房主，[发包示例](guests/Send.hs) 只向交接目标发送通知并要求能入队。[交接测试](tests/routing.rs) 复核了自我提权、目标未加入、队列不足、重接和跨房间隔离。[异常样本](tests/abi/policies.rs) 另行覆盖越权写入、无效决定和投递失败。
 
-在仓库根目录执行 `python3 tools/check-isolation.py --godot`，可用同一份[测试宿主](examples/pair.rs)和 [Godot 连接层](../../client/godot/local_link.gd) 复核五种装配。每轮仅在回环临时端口按接入顺序分配两个测试身份，最多等 20 秒。
+在仓库根目录执行 `python3 tools/check-isolation.py --godot`，可用同一份[测试宿主](examples/pair.rs)和 [Godot 连接层](../../client/godot/local_link.gd) 复核六种装配。每轮仅在回环临时端口按接入顺序分配两个测试身份，最多等 20 秒。
 
 | 装配变动 | 两端应观察到的行为 |
 |---|---|
@@ -250,6 +250,32 @@ cargo run --release --locked --example reuse
 | 只改 Core 中的初始房主 | 仅第二人取得命令权限，两端仍能收到对方的通知 |
 | 撤下交接与通知后从离线锁启动 | 第二人保留命令权限，两人均收到清单刷新，不再收到对方的动作通知 |
 | 去掉房主字段并换入[独立 C 策略](standalone/one_change.c) | 两人共享一次成功提交的机会，错误输入与预览不占用，之后两人的动作清单均为空 |
+| 换成[带参数的装配](tests/parameters.json) | 只修改上限和可用轴，动作标识保持不变。两人收到新参数，在旧清单下已发出的请求也受新上限约束 |
+
+### 局内参数与清单刷新
+
+[示例 Core](tests/parameters.json) 用同一份 `bounds` 字段保存本局的位移规则。开房时，允许沿两轴移动，每轴单次位移的绝对值不超过 9。房主可以只改其中一项，也可以同时修改两项。以下片段摘自该装配。
+
+```json
+{
+  "parameters": { "module": "check-motion", "field": "bounds" },
+  "routing": {
+    "authorize": { "module": "once", "field": "owner" },
+    "send": { "default": "delivery", "field": null }
+  }
+}
+```
+
+1. 客户端沿用普通动作请求，例如 `{"type":"submit","action":"configure","payload":{"max":3,"axes":"x"}}`。[编辑步骤](guests/Configure.hs) 读取当前参数、补齐省略项并返回完整提议。它不能直接写入参数。
+2. [授权步骤](guests/Authorize.hs) 读取操作前的房主身份，核对连接身份。放行后可返回 `{"payload":{"allow":true,"parameters":{"format":"motion/v1","value":{"max":3,"axes":"x"}}}}`。只有此处的 `parameters` 才代表规则提议。授权结果不得指明写入字段。
+3. 适配器核对格式，将拟替换的整份 `value` 交给 [`check-motion`](guests/CheckMotion.hs)。本例要求 `max` 为 1 到 100 的整数，`axes` 为 `x`、`y` 或 `xy`。同一校验器在装配时也要接受初值。随后发包步骤可按自己的绑定读取新值。失败或预览都会丢弃本次变更。
+4. 提交成功，两位玩家都收到新清单。此时 [`move` 的第一步](guests/LimitMotion.hs) 会拒绝 `{"x":4,"y":0}` 和 `{"x":0,"y":1}`，接受 `{"x":-3,"y":0}`。通过后仍由原先的 `shift` 与 C 子组件更新坐标。
+
+`parameters` 在本实验里只绑定一个具名状态字段，字段值可包含多项参数。校验器沿用普通步骤及私有依赖，须支持预览，状态与输入格式都等于字段格式，输出格式为 `gwu.validation/v1`。只有 `{"payload":true}` 表示通过。校验器及其调用树完全只读。即使其他步骤、子调用或定时任务绑定了相同字段，也不能通过 `next` 修改该字段。未声明 `parameters` 时，任何试图变更参数的授权决定都会被拒绝。
+
+首步绑定该字段的动作可声明 `"publish_parameters":true`。宿主在动态生成 `joined` 时把 `{format,value}` 写入该动作的 `meta.parameters`，保留原有的 `meta.fields` 等说明。原 `meta` 必须为 `null`、省略或不含 `parameters` 的对象。此选项公开整份参数，私有数据应另存。关闭此项只阻止自动附加元数据，组件仍需自行控制回执和通知中公开的内容。
+
+[真实组件测试](tests/parameters.rs) 覆盖换房主、旧输入、清单过大、离线重载与普通入口无法直接改规则。[受控客体测试](tests/abi/parameters.rs) 另行替换校验器，检查越权写入、格式错误、发包读取时机与回滚。这里的单字段绑定、参数对象和具体控件说明都属于实验约定。
 
 ## 实验调用约定（`room-json/v1`）
 

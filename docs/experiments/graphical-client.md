@@ -38,4 +38,4 @@ python3 client/run.py --test-render
 - **无窗口集成测试（[smoke.gd](../../client/godot/tests/smoke.gd)）**：加载正式场景与桥接库，验证空白启动、预览、错误恢复、模式切换、曲线重播与外部函数包加载（不覆盖像素级渲染或真机输入法）。
 - **窗口渲染测试（[render.gd](../../client/godot/tests/render.gd)）**：读取帧缓冲区校验边界投影、虚线预览与断点渲染（边界与分段数据由测试用例注入）。在无桌面环境的 Linux 下可执行：`LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1920x1200x24' python3 client/run.py --test-render`。
 - 运行 `python3 tools/check-isolation.py --godot` 需安装 [Wasm 房间工具链](../../experiments/wasm-room/README.md)。[管道连接测试](../../client/godot/tests/room_link.gd) 在无界面临时项目中用非阻塞管道连接 `stdio`，核对多字段输入、参数快照、预览、拒绝、提交以及空闲与排队期间的主动更新。另用构造消息覆盖无效编号、重复声明和同拍多条流。
-- 同一命令还执行[双连接测试](../../client/godot/tests/shared_link.gd)。一个 Godot 进程通过两个本地 TCP 连接加入同一实例。[五种装配](../../experiments/wasm-room/README.md#由-core-选择收发与授权) 分别更换命令实现、房主与通知范围、授权组件，核对两端回执、清单刷新和过期提交。两项检查均不包含绘图控件或 GDExtension，正式绘图界面仍走异步本地桥接。
+- 同一命令还执行[双连接测试](../../client/godot/tests/shared_link.gd)。一个 Godot 进程通过两个本地 TCP 连接加入同一实例。[六种装配](../../experiments/wasm-room/README.md#由-core-选择收发与授权) 分别更换命令实现、房主与通知范围、授权组件及可调参数，核对两端回执、清单刷新和过期提交。两项检查均不包含绘图控件或 GDExtension，正式绘图界面仍走异步本地桥接。

@@ -99,12 +99,21 @@ struct Calls {
     slots: BTreeMap<String, Option<Adapter>>,
 }
 
+/// 参数字段由宿主在整步提交时写入。只读权不会自动授予向客户端公布的权利。
+#[derive(Clone)]
+enum Access {
+    Ordinary,
+    Parameters,
+    Published(String),
+}
+
 #[derive(Clone)]
 struct Adapter {
     id: String,
     scope: Scope,
     guest: Guest,
     meta: Value,
+    access: Access,
     calls: Option<Rc<Calls>>,
 }
 
@@ -168,6 +177,9 @@ impl Adapter {
                         if work.read_only {
                             return Err(format!("只读调用中的模块「{}」不能返回 next", self.id));
                         }
+                        if !matches!(self.access, Access::Ordinary) {
+                            return Err(format!("模块「{}」不能通过 next 改写局内参数", self.id));
+                        }
                         let updated = self
                             .scope
                             .replace(work.state(), next)
@@ -208,8 +220,14 @@ impl Adapter {
 }
 
 impl Module<Value, Value> for Adapter {
-    fn metadata(&self, _: &Value) -> Option<Value> {
-        Some(self.meta.clone())
+    fn metadata(&self, state: &Value) -> Option<Value> {
+        let mut meta = self.meta.clone();
+        if let Access::Published(format) = &self.access {
+            // 装配时已核对具名字段。每次从该房间的实际状态或候选状态读取。
+            let value = self.scope.visible(state).ok()??;
+            meta["parameters"] = serde_json::json!({"format":format, "value":value});
+        }
+        Some(meta)
     }
 
     fn apply(&self, state: &Value, payload: Value) -> Result<Change<Value, Value>, String> {
@@ -253,9 +271,57 @@ impl ReadOnly {
         work.read_only = true;
         self.0.step(&mut work, input)
     }
+
+    fn validate(&self, state: &Value, value: &Value) -> Result<(), String> {
+        match self.call(state, value)? {
+            Value::Bool(true) => Ok(()),
+            Value::Bool(false) => Err("组件拒绝了局内参数".into()),
+            _ => Err("局内参数校验须返回布尔值".into()),
+        }
+    }
 }
 
 impl Binding {
+    pub fn protect_parameters(&mut self) {
+        self.adapter.access = Access::Parameters;
+    }
+
+    pub fn publish_parameters(&mut self, format: &str) -> Result<(), String> {
+        if !matches!(self.adapter.access, Access::Parameters) {
+            return Err("只允许绑定参数字段的第一步公布参数".into());
+        }
+        let meta = &self.adapter.meta;
+        if !meta.is_null() && (!meta.is_object() || meta.get("parameters").is_some()) {
+            return Err("公布参数时 meta 须为空或不含 parameters 的对象".into());
+        }
+        self.adapter.access = Access::Published(format.to_owned());
+        Ok(())
+    }
+
+    /// 普通 Wasm 步骤只对新值作判断。写入目标由装配决定，不接受客体提供的字段名。
+    pub fn register_parameters(
+        self,
+        registry: &mut Modules,
+        name: &str,
+        format: &str,
+        initial: &Value,
+    ) -> Result<(), String> {
+        let validator = self.read_only(format, "gwu.validation/v1", true)?;
+        validator.validate(
+            initial,
+            validator.visible(initial)?.ok_or("缺少局内参数初值")?,
+        )?;
+        registry.register_parameters(name, format, move || {
+            let validator = validator.clone();
+            Ok(move |state: &Value, value: &Value| {
+                validator.validate(state, value)?;
+                let next = validator.0.scope.replace(state, value.clone())?;
+                encode_state(&next)?;
+                Ok(next)
+            })
+        })
+    }
+
     fn into_step(self, input: &str, output: &str, preview: bool) -> Result<Adapter, String> {
         let name = &self.adapter.id;
         let Role::Step(actual) = self.role else {
@@ -401,6 +467,7 @@ pub(super) fn bind(
             scope,
             guest,
             meta,
+            access: Access::Ordinary,
             calls,
         },
     })

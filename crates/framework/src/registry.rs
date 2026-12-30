@@ -6,10 +6,17 @@ use crate::{
 };
 
 type Factory<'a, M> = Box<dyn Fn() -> Result<Box<M>, String> + 'a>;
+type Revise<'a, S, P> = dyn Fn(&S, &P) -> Result<S, String> + 'a;
+
+pub(crate) struct Parameters<'a, S, P> {
+    pub format: String,
+    pub revise: Box<Revise<'a, S, P>>,
+}
 
 enum Entry<'a, S, P> {
     Action(Interface, Factory<'a, dyn Module<S, P> + 'a>),
     Task(Option<String>, Factory<'a, dyn Task<S, P> + 'a>),
+    Parameters(String, Factory<'a, Revise<'a, S, P>>),
 }
 
 /// 跨房间复用构造器。实例及其资源只属于各自的房间。
@@ -52,6 +59,26 @@ impl<'a, S, P> Registry<'a, S, P> {
         )
     }
 
+    /// 每间房创建自己的参数处理器。它从本步候选状态和整份参数生成新状态。
+    /// 与动作模块一样，校验期间不得写外部状态。
+    pub fn register_parameters<F>(
+        &mut self,
+        id: &str,
+        format: &str,
+        create: impl Fn() -> Result<F, String> + 'a,
+    ) -> Result<(), String>
+    where
+        F: Fn(&S, &P) -> Result<S, String> + 'a,
+    {
+        if format.trim().is_empty() {
+            return Err(format!("参数处理器「{id}」缺少格式"));
+        }
+        self.insert(
+            id,
+            Entry::Parameters(format.into(), Box::new(move || Ok(Box::new(create()?)))),
+        )
+    }
+
     /// 格式声明允许 Core 将结果接到事件流。传 None 时只能作为内部任务使用。
     pub fn register_task<'fmt, T: Task<S, P> + 'a>(
         &mut self,
@@ -87,7 +114,12 @@ impl<'a, S, P> Registry<'a, S, P> {
             .ok_or_else(|| format!("{path} 未注册模块「{id}」"))
     }
 
-    pub fn open(&self, core: &Core, rules: &Ruleset, state: S) -> Result<Room<'a, S, P>, String> {
+    pub fn open(
+        &self,
+        core: &Core,
+        rules: &Ruleset<P>,
+        state: S,
+    ) -> Result<Room<'a, S, P>, String> {
         self.open_with_defaults(core, &Defaults::new(), rules, state)
     }
 
@@ -97,7 +129,7 @@ impl<'a, S, P> Registry<'a, S, P> {
         &self,
         core: &Core,
         defaults: &Defaults,
-        rules: &Ruleset,
+        rules: &Ruleset<P>,
         state: S,
     ) -> Result<Room<'a, S, P>, String> {
         if core.id.trim().is_empty() || (core.routes.is_empty() && core.tasks.is_empty()) {
@@ -117,7 +149,7 @@ impl<'a, S, P> Registry<'a, S, P> {
             for source in &route.stages {
                 let (name, entry) = self.lookup(source, defaults, &path)?;
                 let Entry::Action(actual, create) = entry else {
-                    return Err(format!("{path} 不能调用定时模块「{name}」"));
+                    return Err(format!("{path} 需要动作模块，无法调用「{name}」"));
                 };
                 if actual.input != format {
                     return Err(format!(
@@ -139,7 +171,19 @@ impl<'a, S, P> Registry<'a, S, P> {
             }
             actions.push((route, stages, path));
         }
-        let enabled = rules.resolve(&indices)?;
+        let handler = if let Some(source) = &core.parameters {
+            let path = format!("Core「{}」局内参数", core.id);
+            let (name, entry) = self.lookup(source, defaults, &path)?;
+            let Entry::Parameters(format, create) = entry else {
+                return Err(format!("{path} 需要参数处理器「{name}」"));
+            };
+            Some((name, format, create))
+        } else {
+            None
+        };
+        let enabled = rules
+            .resolve(&indices, handler.map(|(_, format, _)| format.as_str()))?
+            .ok_or("开房时须明确指定开放动作")?;
         let mut tasks = Vec::new();
         let mut streams = BTreeSet::new();
         for schedule in &core.tasks {
@@ -155,7 +199,7 @@ impl<'a, S, P> Registry<'a, S, P> {
             };
             let (name, entry) = self.lookup(&schedule.source, defaults, &path)?;
             let Entry::Task(output, create) = entry else {
-                return Err(format!("{path} 不能调度动作模块「{name}」"));
+                return Err(format!("{path} 需要定时模块，无法调度「{name}」"));
             };
             if let Some(stream) = &schedule.stream {
                 let output = output
@@ -170,6 +214,15 @@ impl<'a, S, P> Registry<'a, S, P> {
             }
             tasks.push((&schedule.stream, create, format!("{path}「{name}」")));
         }
+        let parameters = if let Some((name, format, create)) = handler {
+            Some(Parameters {
+                format: format.clone(),
+                revise: create().map_err(|e| format!("参数处理器「{name}」，{e}"))?,
+            })
+        } else {
+            None
+        };
+        let state = rules.revise(parameters.as_ref(), &state)?.unwrap_or(state);
         let mut slots = Vec::new();
         for (route, stages, path) in actions {
             let mut modules = Vec::new();
@@ -196,15 +249,31 @@ impl<'a, S, P> Registry<'a, S, P> {
             indices,
             enabled,
             jobs,
+            parameters,
             state,
         ))
     }
 }
 
-impl Ruleset {
-    pub(crate) fn resolve(&self, indices: &BTreeMap<String, usize>) -> Result<Vec<bool>, String> {
+impl<P> Ruleset<P> {
+    pub(crate) fn resolve(
+        &self,
+        indices: &BTreeMap<String, usize>,
+        format: Option<&str>,
+    ) -> Result<Option<Vec<bool>>, String> {
+        if let Some((supplied, _)) = &self.parameters {
+            let expected = format.ok_or("Core 未开放局内参数")?;
+            if supplied != expected {
+                return Err(format!(
+                    "局内参数格式不匹配，要求 {expected}，实际 {supplied}"
+                ));
+            }
+        }
+        let Some(actions) = &self.actions else {
+            return Ok(None);
+        };
         let mut enabled = vec![false; indices.len()];
-        for action in &self.actions {
+        for action in actions {
             let &index = indices
                 .get(action)
                 .ok_or_else(|| format!("Core 未声明动作「{action}」"))?;
@@ -213,6 +282,20 @@ impl Ruleset {
             }
             enabled[index] = true;
         }
-        Ok(enabled)
+        Ok(Some(enabled))
+    }
+
+    pub(crate) fn revise<S>(
+        &self,
+        handler: Option<&Parameters<S, P>>,
+        state: &S,
+    ) -> Result<Option<S>, String> {
+        match &self.parameters {
+            Some((_, value)) => {
+                let handler = handler.ok_or("Core 未开放局内参数")?;
+                (handler.revise)(state, value).map(Some)
+            }
+            None => Ok(None),
+        }
     }
 }

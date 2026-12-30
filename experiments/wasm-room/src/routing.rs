@@ -83,9 +83,22 @@ struct Outgoing<'a> {
 #[serde(deny_unknown_fields)]
 struct Decision {
     allow: bool,
-    // 缺省为不请求刷新，空表为关闭全部动作，null 无效。
+    // 两项独立。只改参数时不能重新打开已被禁用的动作。
     #[serde(default, deserialize_with = "actions")]
     actions: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "parameters")]
+    parameters: Option<Parameters>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Parameters {
+    format: String,
+    value: Value,
+}
+
+fn parameters<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Parameters>, D::Error> {
+    json::object(d).map(Some)
 }
 
 fn actions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
@@ -134,34 +147,50 @@ impl Routing<Value> for Policies {
         .map_err(|e| format!("routing.receive，{e}"))
     }
 
-    fn plan(
+    fn authorize(
         &self,
         ctx: &Context,
         current: &Value,
         candidate: &Value,
+        result: &Value,
+    ) -> Result<Option<Ruleset<Value>>, String> {
+        let Some(step) = self.0.get(&Phase::Authorize) else {
+            return Ok(None);
+        };
+        let proposal = Proposal {
+            actor: ctx.actor,
+            action: ctx.action,
+            result,
+            candidate: step.visible(candidate)?,
+        };
+        let decision: Decision = step
+            .call(current, proposal)
+            .and_then(record)
+            .map_err(|e| format!("routing.authorize，{e}"))?;
+        if !decision.allow {
+            return Err("局内策略拒绝了本次操作".into());
+        }
+        let rules = decision.actions.map(|actions| {
+            let ids = actions.iter().map(String::as_str).collect::<Vec<_>>();
+            Ruleset::only(&ids)
+        });
+        Ok(match decision.parameters {
+            Some(Parameters { format, value }) => Some(match rules {
+                Some(selection) => selection.with_parameters(&format, value),
+                None => Ruleset::parameters(&format, value),
+            }),
+            None => rules,
+        })
+    }
+
+    fn plan(
+        &self,
+        ctx: &Context,
+        _: &Value,
+        candidate: &Value,
         result: Value,
     ) -> Result<Plan, String> {
-        let mut rules = None;
-        if let Some(step) = self.0.get(&Phase::Authorize) {
-            let proposal = Proposal {
-                actor: ctx.actor,
-                action: ctx.action,
-                result: &result,
-                candidate: step.visible(candidate)?,
-            };
-            let decision: Decision = step
-                .call(current, proposal)
-                .and_then(record)
-                .map_err(|e| format!("routing.authorize，{e}"))?;
-            if !decision.allow {
-                return Err("局内策略拒绝了本次操作".into());
-            }
-            if let Some(actions) = decision.actions {
-                let ids = actions.iter().map(String::as_str).collect::<Vec<_>>();
-                rules = Some(Ruleset::only(&ids));
-            }
-        }
-        let mut plan = if let Some(step) = self.0.get(&Phase::Send) {
+        if let Some(step) = self.0.get(&Phase::Send) {
             let outgoing = Outgoing {
                 actor: ctx.actor,
                 action: ctx.action,
@@ -179,12 +208,9 @@ impl Routing<Value> for Policies {
                 .map(|n| (n.to, n.payload))
                 .collect();
             plan.require_enqueue = delivery.require_enqueue;
-            plan
+            Ok(plan)
         } else {
-            Plan::reply(result)
-        };
-        // 复用 Shared 的名单、字节与队列检查，以及 Framework 的规则校验和整步提交。
-        plan.rules = rules;
-        Ok(plan)
+            Ok(Plan::reply(result))
+        }
     }
 }

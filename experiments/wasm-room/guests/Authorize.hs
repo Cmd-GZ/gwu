@@ -21,6 +21,8 @@ run = apply $ \owner args -> do
   case action of
     "\"handoff\"" | actor == owner && candidate == result && isString candidate -> allow
     _ | candidate /= owner -> deny
+    "\"configure\"" | actor == owner ->
+      Right ("{\"allow\":true,\"parameters\":{\"format\":\"motion/v1\",\"value\":" ++ result ++ "}}")
     "\"run\"" | actor == owner -> Right "{\"allow\":true,\"actions\":[\"set\",\"move\"]}"
     "\"set\"" -> allow
     "\"move\"" -> allow

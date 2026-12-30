@@ -54,10 +54,13 @@ func _connect_peer(port: int, log: Array, commands: Array):
 	root.add_child(conn)
 	conn.failed.connect(_fail)
 	conn.room_received.connect(func(room, actions, _streams):
+		var manifest := [room, actions.map(func(action): return action.id)]
 		for action in actions:
 			if action.id == "run":
 				commands.append(action.meta.commands.back())
-		log.append([room, actions.map(func(action): return action.id)]))
+			if action.meta is Dictionary and "parameters" in action.meta:
+				manifest.append([action.id, action.meta.parameters])
+		log.append(manifest))
 	conn.answered.connect(func(request, reply):
 		log.append([reply.type, request.action, reply.get("id"), reply.get("payload")]))
 	conn.notified.connect(func(note): log.append(["notice", note.action, note.id, note.payload]))
@@ -87,15 +90,19 @@ func _run() -> void:
 	var second = await _connect_peer(port, b, commands)
 	if first == null or second == null:
 		return
-	if commands.size() != 2 or commands[0] != commands[1]:
-		_fail("两条连接看到的命令不同")
-		return
-	var command: String = commands.front()
+	var command := "motion/v1"
 	var expected: Dictionary
-	if policy == "single":
-		expected = await _one_change(first, second, a, b)
+	if policy == "bounds":
+		expected = await _parameters(first, second, a, b)
 	else:
-		expected = await _owner_policy(first, second, a, b, command, expected_owner, policy == "private")
+		if commands.size() != 2 or commands[0] != commands[1]:
+			_fail("两条连接看到的命令不同")
+			return
+		command = commands.front()
+		if policy == "single":
+			expected = await _one_change(first, second, a, b)
+		else:
+			expected = await _owner_policy(first, second, a, b, command, expected_owner, policy == "private")
 	first.close()
 	second.close()
 	if expected.is_empty():
@@ -108,6 +115,47 @@ func _run() -> void:
 		return
 	print("GWU_SHARED_LINK_OK ", command, " ", policy, " ", expected_owner)
 	quit(0)
+
+
+func _bounds_manifest(value: Dictionary) -> Array:
+	var data := {"format":"motion/v1", "value":value}
+	return ["pair", ["configure", "move", "handoff"], ["configure", data], ["move", data]]
+
+
+func _parameters(first, second, a: Array, b: Array) -> Dictionary:
+	var before := _bounds_manifest({"max":9.0, "axes":"xy"})
+	var patch := {"max":3, "axes":"x"}
+	var after := {"max":3.0, "axes":"x"}
+	var changed := _bounds_manifest(after)
+	second.send_action("configure", patch)
+	second.send_action("move", {"x":8, "y":-9}, true)
+	while not second.pending.is_empty():
+		await process_frame
+	first.send_action("configure", {"max":0, "axes":"y"})
+	first.send_action("configure", patch, true)
+	first.send_action("configure", patch)
+	# 该请求发出时客户端还没读到新清单，服务端必须依照已经生效的上限处理。
+	first.send_action("move", {"x":4, "y":0})
+	while not first.pending.is_empty():
+		await process_frame
+	second.send_action("move", {"x":0, "y":1}, true)
+	second.send_action("move", {"x":-3, "y":0})
+	while not second.pending.is_empty():
+		await process_frame
+	first.send_action("move", {"x":0, "y":0}, true)
+	while not first.pending.is_empty():
+		await process_frame
+	var denied := ["rejected", "configure", null, null]
+	var outside := ["rejected", "move", null, null]
+	var moved := [-3.0, 0.0]
+	if a != [before, denied, ["preview", "configure", null, after],
+			["accepted", "configure", 1.0, after], changed, outside,
+			["notice", "move", 2.0, moved], ["preview", "move", null, moved]]:
+		return {}
+	if b != [before, denied, ["preview", "move", null, [8.0, -9.0]],
+			["notice", "configure", 1.0, after], changed, outside, ["accepted", "move", 2.0, moved]]:
+		return {}
+	return {"owner":"first", "position":moved, "bounds":after}
 
 
 func _one_change(first, second, a: Array, b: Array) -> Dictionary:

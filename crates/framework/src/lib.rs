@@ -99,6 +99,7 @@ pub struct Core {
     id: String,
     routes: Vec<Route>,
     tasks: Vec<Schedule>,
+    parameters: Option<Source>,
 }
 
 impl Core {
@@ -107,7 +108,14 @@ impl Core {
             id: id.into(),
             routes,
             tasks: Vec::new(),
+            parameters: None,
         }
+    }
+
+    /// 由 Core 选择一处私有的参数校验与写入逻辑。公开动作不能直接调用它。
+    pub fn with_parameters(mut self, source: impl Into<Source>) -> Self {
+        self.parameters = Some(source.into());
+        self
     }
 
     /// 每个任务每拍执行一次，声明顺序也是执行顺序。允许只有定时任务的房间。
@@ -132,23 +140,40 @@ impl Core {
     }
 }
 
-/// 收紧本局对外开放的动作。任务跟随房间的时钟，独立于玩家的提交权限。
+/// 开房时显式选择动作。局内可单独调整参数，也可与动作子集一起提交。
+/// 参数的含义和存储位置由 Core 选定的实现决定，Framework 只核对格式和整步提交。
 #[derive(Clone, Debug)]
-pub struct Ruleset {
-    actions: Vec<String>,
+pub struct Ruleset<P> {
+    actions: Option<Vec<String>>,
+    parameters: Option<(String, P)>,
 }
 
-impl Ruleset {
+impl<P> Ruleset<P> {
     pub fn only(actions: &[&str]) -> Self {
         Self {
-            actions: actions.iter().map(|s| (*s).into()).collect(),
+            actions: Some(actions.iter().map(|s| (*s).into()).collect()),
+            parameters: None,
         }
     }
 
     pub fn all(core: &Core) -> Self {
         Self {
-            actions: core.routes.iter().map(|r| r.action.clone()).collect(),
+            actions: Some(core.routes.iter().map(|r| r.action.clone()).collect()),
+            parameters: None,
         }
+    }
+
+    /// 保留当前动作子集。开房时还没有可保留的子集，须用 only 或 all。
+    pub fn parameters(format: &str, value: P) -> Self {
+        Self {
+            actions: None,
+            parameters: Some((format.into(), value)),
+        }
+    }
+
+    pub fn with_parameters(mut self, format: &str, value: P) -> Self {
+        self.parameters = Some((format.into(), value));
+        self
     }
 }
 

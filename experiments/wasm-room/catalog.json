@@ -17,6 +17,9 @@
     { "id": "trim", "source": { "file": "target/guests/receive.wasm" } },
     { "id": "once", "source": { "file": "target/guests/authorize.wasm" } },
     { "id": "notify", "source": { "file": "target/guests/send.wasm" } },
-    { "id": "transfer", "source": { "file": "target/guests/handoff.wasm" } }
+    { "id": "transfer", "source": { "file": "target/guests/handoff.wasm" } },
+    { "id": "configure", "source": { "file": "target/guests/configure.wasm" } },
+    { "id": "check-motion", "source": { "file": "target/guests/check_motion.wasm" } },
+    { "id": "limit-motion", "source": { "file": "target/guests/limit_motion.wasm" } }
   ]
 }

@@ -47,7 +47,7 @@ impl<'a, S> Session<'a, S> {
     }
 
     /// 由宿主切换。已加入的连接同时得到新的动作清单。
-    pub fn set_rules(&mut self, rules: &Ruleset) -> Result<Option<Reply>, String> {
+    pub fn set_rules(&mut self, rules: &Ruleset<Value>) -> Result<Option<Reply>, String> {
         self.room.set_rules_checked(rules, |candidate| {
             let reply = readable(candidate_description(&self.name, candidate, &Direct)?)?;
             Ok(self.joined.then_some(reply))

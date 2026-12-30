@@ -6,9 +6,7 @@ use gwu_wasm_room::Bundle;
 use serde_json::{Value, json};
 use std::fs;
 
-#[path = "../../support/peers.rs"]
-mod peers;
-use peers::{Host, join, read, request};
+use super::peers::{Host, join, read, request};
 
 const CLOSE: &str = r#"{"payload":{"allow":true,"actions":[]}}"#;
 const SEND: &str = r#"{"payload":{"reply":"ok","notices":[{"to":"B","payload":0}]}}"#;

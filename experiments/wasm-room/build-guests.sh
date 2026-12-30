@@ -32,3 +32,6 @@ build_step Receive receive
 build_step Authorize authorize
 build_step Send send
 build_step Handoff handoff
+build_step Configure configure
+build_step CheckMotion check_motion
+build_step LimitMotion limit_motion

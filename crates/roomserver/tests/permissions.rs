@@ -30,12 +30,18 @@ impl Module<Settings, Value> for Edit {
         Some(json!({"seconds":state.seconds, "owner":state.owner}))
     }
 
-    fn apply(&self, state: &Settings, patch: Value) -> Result<Change<Settings, Value>, String> {
+    fn apply(&self, _: &Settings, patch: Value) -> Result<Change<Settings, Value>, String> {
+        Ok(Change::reply(patch))
+    }
+}
+
+impl Settings {
+    fn revise(&self, patch: &Value) -> Result<Self, String> {
         let fields = patch
             .as_object()
             .filter(|m| !m.is_empty())
             .ok_or("需要修改项")?;
-        let mut next = state.clone();
+        let mut next = self.clone();
         for (key, value) in fields {
             match key.as_str() {
                 "seconds" => {
@@ -49,7 +55,7 @@ impl Module<Settings, Value> for Edit {
                 _ => return Err("不属于局内规则".into()),
             }
         }
-        Ok(Change::replace(next, patch))
+        Ok(next)
     }
 }
 
@@ -61,13 +67,13 @@ enum GuestAccess {
 }
 
 impl Routing<Settings> for GuestAccess {
-    fn plan(
+    fn authorize(
         &self,
         ctx: &Context,
         current: &Settings,
-        next: &Settings,
-        patch: Value,
-    ) -> Result<Plan, String> {
+        _: &Settings,
+        patch: &Value,
+    ) -> Result<Option<Ruleset<Value>>, String> {
         let allowed = match self {
             Self::None => false,
             Self::Timer => patch
@@ -78,6 +84,24 @@ impl Routing<Settings> for GuestAccess {
         if ctx.actor != current.owner && !allowed {
             return Err("无权修改".into());
         }
+        Ok(Some(match patch["commands"].as_bool() {
+            Some(enabled) => Ruleset::only(if enabled {
+                &["panel", "chat"]
+            } else {
+                &["panel"]
+            })
+            .with_parameters("patch/v1", patch.clone()),
+            None => Ruleset::parameters("patch/v1", patch.clone()),
+        }))
+    }
+
+    fn plan(
+        &self,
+        ctx: &Context,
+        current: &Settings,
+        next: &Settings,
+        patch: Value,
+    ) -> Result<Plan, String> {
         let mut plan = Plan::reply(patch);
         if current.owner != next.owner {
             if !ctx.members().any(|id| id == next.owner) {
@@ -86,11 +110,6 @@ impl Routing<Settings> for GuestAccess {
             // 交接这一步不能因清单挤满队列而丢掉新房主。之后离线则为其可信身份保留角色。
             plan.require_enqueue.push(next.owner.clone());
         }
-        plan.rules = Some(Ruleset::only(if next.commands {
-            &["panel", "chat"]
-        } else {
-            &["panel"]
-        }));
         Ok(plan)
     }
 }
@@ -118,13 +137,17 @@ impl Game {
         modules
             .register("time", chat.clone(), || Ok(Command))
             .unwrap();
+        modules
+            .register_parameters("settings", "patch/v1", || Ok(Settings::revise))
+            .unwrap();
         let core = Core::new(
             "settings",
             vec![
                 Route::new("panel", "edit", panel),
-                Route::new("chat", "time", chat).then("edit"),
+                Route::new("chat", "time", chat),
             ],
-        );
+        )
+        .with_parameters("settings");
         let initial = Settings {
             owner: owner.into(),
             seconds: 60,
@@ -288,12 +311,20 @@ fn both_inputs_share_authorization_and_preview_cannot_disable_chat() {
         Reply::Preview { .. }
     ));
     game.submit(ALICE, "chat", json!("/time 30"), 1);
+    game.reject(
+        ALICE,
+        "panel",
+        json!({"seconds":0,"commands":false}),
+        "限时无效",
+    );
+    assert!(game.host.room().state().commands);
     game.submit(ALICE, "panel", close, 2);
     assert_eq!(game.host.room().state().seconds, 15);
     game.reject(ALICE, "chat", json!("/time 90"), "未开放");
     game.reject(BOB, "panel", patch.clone(), "无权");
     game.submit(ALICE, "panel", patch, 3);
     assert_eq!(game.host.room().state().seconds, 30);
+    game.reject(ALICE, "chat", json!("/time 90"), "未开放");
 }
 
 #[test]
