@@ -2,7 +2,7 @@
 
 Graphwar Universe (GWU) 是一个以数学函数弹道对战游戏 [Graphwar](https://github.com/catabriga/graphwar) 为起点的模块化数学游戏框架，旨在让同一套房间服务与客户端体系承载不同的数学玩法。每个运行中的房间实例仅装载一个 `Core`：由 `Core` 声明所用模块、组合方式与玩家可执行动作，由 `Framework` 负责装配校验、运行时调度与状态隔离。
 
-**当前阶段优先验证公共框架能否彻底脱离具体玩法独立运行。** 根工作区仅包含三个公共 crate；原生绘图、表达式求值与 Wasm 实验均置于独立的 `experiments/` 工作区，删去整个实验目录和客户端后，公共层依然可以完整编译与测试。当前本地原型已用两个 TCP 连接共享一间房，完成了组件替换、规则变更和断连重接的验证。默认绘图入口仍为单连接。完整对局、联机大厅、既有版本兼容和第三方模块托管尚未实现。
+**当前阶段优先验证公共框架能否彻底脱离具体玩法独立运行。** 根工作区仅包含三个公共 crate。原生绘图、表达式求值与 Wasm 实验均置于独立的 `experiments/` 工作区，删去整个实验目录和客户端后，公共层依然可以完整编译与测试。当前本地原型已用两条 TCP 连接在同一间房里[连续运行两局](docs/experiments/match-acceptance.md)，并单独验证了断线重接和计分组件替换。默认绘图入口仍为单连接。可操作的完整图形对局、联机大厅、既有版本兼容和第三方模块托管尚未实现。
 
 ## 快速验证：公共层与向量房间
 
@@ -68,7 +68,7 @@ cargo test --manifest-path experiments/Cargo.toml --locked -p gwu-wasm-host
 - [独立组件示例](experiments/wasm-room/standalone/README.md)只需宿主可执行文件、示例装配和支持 Wasm 的 Clang。替换 `command` 后可在同一入口使用 `/negate`，无需取得宿主源码。
 - 在安装 Python 3.11+、`wasm32-wasi-ghc` 与 `wasm32-wasi-clang` 的环境执行 `python3 tools/check-isolation.py --wasm`。脚本先验证公共三包，再只引入 `wasm-host` 和 `wasm-room`，核对临时锁中的外部依赖后重新构建。包含独立组件替换和[多人回环测试](experiments/wasm-room/tests/network.rs)，需要本机 `127.0.0.1` 临时端口。
 - [多连接策略](experiments/wasm-room/README.md#由-core-选择收发与授权)由 Core 按需绑定。房主交接、命令权限、动作清单变更和通知对象都可以放在独立 Wasm 组件中。该实验只处理已确认身份的本地连接。
-- 若环境装有 Godot，可执行 `python3 tools/check-isolation.py --godot`。在前述检查之后，脚本只提取[连接层](client/godot/local_link.gd)与测试脚本，分别运行[管道收发](client/godot/tests/room_link.gd)和[双连接规则同步](client/godot/tests/shared_link.gd)。后者使用同一宿主与客户端，依次替换命令、从离线锁切换房主与通知策略、换入无房主的 C 授权组件，最后[调整位移上限与可用轴](experiments/wasm-room/README.md#局内参数与清单刷新)并核对旧请求的处理。
+- 若环境装有 Godot，可执行 `python3 tools/check-isolation.py --godot`。脚本还会单独提取[连接层](client/godot/local_link.gd)与测试脚本，运行[管道收发](client/godot/tests/room_link.gd)和[双连接规则同步](client/godot/tests/shared_link.gd)。同一测试宿主与客户端依次验证命令、房主、通知范围和授权策略的替换，核对[位移上限与可用轴](experiments/wasm-room/README.md#局内参数与清单刷新)变化时的旧请求，最后从离线锁启动[两局验收](client/godot/tests/rounds.gd)。
 - [乘方实验](experiments/wasm-powers/README.md) 与 [实数词表实验](experiments/wasm-expressions/README.md) 分别验证 Haskell 解析器与 C 求值器的跨语言协作及动态词表筛选。完整运行实验工作区测试前，需先使用 `wasm32-wasi-ghc` 与 `wasm32-wasi-clang` 编译各实验的 Wasm 模块（缺少产物将导致对应测试失败）：
 
 ```sh

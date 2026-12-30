@@ -266,6 +266,13 @@ fn initial_validation_including_child_calls_is_read_only_and_publication_is_expl
     bad["actions"][0]["publish_parameters"] = json!(true);
     dir.write("core.json", bad.to_string());
     assert!(open(&dir, &mut cache).err().unwrap().contains("公布"));
+    for index in [1, 2] {
+        let mut bad = core.clone();
+        bad["actions"][index]["publish_snapshot"] = json!("limit");
+        dir.write("core.json", bad.to_string());
+        let error = open(&dir, &mut cache).err().unwrap();
+        assert!(error.contains("publish_parameters"), "{error}");
+    }
     dir.write("core.json", core.to_string());
     for meta in [json!([]), json!({"parameters":null})] {
         let mut info: Value = serde_json::from_str(STEP).unwrap();

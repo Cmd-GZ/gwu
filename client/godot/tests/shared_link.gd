@@ -2,6 +2,7 @@ extends SceneTree
 
 # 同一个 Godot 进程中的两条独立连接。房间程序仅由隔离验收启动。
 const Link := preload("res://local_link.gd")
+const Rounds := preload("res://tests/rounds.gd")
 
 
 class Channel:
@@ -53,17 +54,22 @@ func _connect_peer(port: int, log: Array, commands: Array):
 	var conn := Link.new()
 	root.add_child(conn)
 	conn.failed.connect(_fail)
-	conn.room_received.connect(func(room, actions, _streams):
+	conn.room_received.connect(func(room, actions, streams):
 		var manifest := [room, actions.map(func(action): return action.id)]
 		for action in actions:
 			if action.id == "run":
 				commands.append(action.meta.commands.back())
 			if action.meta is Dictionary and "parameters" in action.meta:
 				manifest.append([action.id, action.meta.parameters])
+			if action.meta is Dictionary and "snapshot" in action.meta:
+				manifest.append([action.id, action.meta.snapshot])
+		if not streams.is_empty():
+			manifest.append(streams)
 		log.append(manifest))
 	conn.answered.connect(func(request, reply):
 		log.append([reply.type, request.action, reply.get("id"), reply.get("payload")]))
 	conn.notified.connect(func(note): log.append(["notice", note.action, note.id, note.payload]))
+	conn.updated.connect(func(event): log.append(["update", event.stream, event.tick, event.payload]))
 	conn.start(channel)
 	while log.is_empty():
 		await process_frame
@@ -85,6 +91,7 @@ func _run() -> void:
 		return
 	var a := []
 	var b := []
+	create_timer(15.0).timeout.connect(func(): _fail("等待连接消息超时 " + str([a, b])))
 	var commands := []
 	var first = await _connect_peer(port, a, commands)
 	var second = await _connect_peer(port, b, commands)
@@ -92,7 +99,10 @@ func _run() -> void:
 		return
 	var command := "motion/v1"
 	var expected: Dictionary
-	if policy == "bounds":
+	if policy == "rounds":
+		command = "round/v1"
+		expected = await Rounds.run(self, first, second, a, b)
+	elif policy == "bounds":
 		expected = await _parameters(first, second, a, b)
 	else:
 		if commands.size() != 2 or commands[0] != commands[1]:

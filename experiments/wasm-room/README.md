@@ -120,12 +120,12 @@ room=../target/release/gwu-wasm-room
 
 - `uses` 的键只能取自父组件声明。必需槽位必须绑定，可选槽位允许留空。非空值递归使用步骤的选择语法，每处只写一个 `module` 或 `default`。选定了不存在的实现会直接报错，即使槽位可选也不会回退。
 - 子组件须为动作步骤，输入与输出格式必须匹配。父组件声明支持预览时，绑定的子组件也须支持预览。每处绑定单独校验状态初值及 `field`。对同一实现可多次绑定，实例共享只读编译代码，状态访问范围由各自声明决定。分字段时须逐个指定字段或放弃状态。作为依赖的 `null` 表示不绑定，写入步骤内的 `"field":null` 则表示绑定该步骤但不授予状态。
-- `room-json/v1` 可直接作为叶子。定时任务当前只支持无子调用的 `room-json/v1`。私有依赖不会出现在 `joined.actions`。父组件可以调用同一依赖多次，也可以完全不调用。
+- `room-json/v1` 可直接作为叶子。动作步骤和定时任务都能以 `room-call/v1` 调用普通步骤。定时任务只能由宿主调度，不能作为子组件。私有依赖不会出现在 `joined.actions`。父组件可以调用同一依赖多次，也可以完全不调用。
 - 单次装配最多 256 个绑定位置，沿任一路径最多 8 层，含顶层步骤。每个顶层步骤的整棵调用树共用 32 次执行预算，计入父入口、子调用与每次恢复。它不代替整间房的 CPU 或内存配额。
 
 #### 子调用和恢复
 
-`gwu_apply_v1` 和 `gwu_resume_v1` 使用相同的单缓冲区签名。两者都可结束当前步骤，返回 `payload` 与可选的 `next`，也可请求一次子调用。两种回复互斥。子调用请求必须恰好包含以下三个字段。
+`gwu_apply_v1`、`gwu_tick_v1` 和 `gwu_resume_v1` 使用相同的单缓冲区签名。父组件可以直接结束，也可请求一次子调用。两种回复互斥。结束时，普通步骤必须返回 `payload`，定时任务可以省略它，两者都可返回 `next`。子调用请求必须恰好包含以下三个字段。
 
 | 字段 | 含义 |
 |---|---|
@@ -140,7 +140,7 @@ room=../target/release/gwu-wasm-room
 {"context":[[0,0],[3,0],[-4,0]],"payload":[3,0]}
 ```
 
-宿主只把子组件可见的候选状态与 `input` 交给子组件。子组件成功后，宿主重新读取父组件可见的候选状态，将它与恢复参数紧密拼接，传给新实例的 `gwu_resume_v1`。本例传入的字节以 `[3,0]` 开头，`option = 5`。未绑定的可选槽位只返回 `context`，已绑定的子组件返回 JSON 空值时仍含 `"payload":null`。子组件失败时直接中止本次动作，父组件不会恢复。
+宿主只把子组件可见的候选状态与 `input` 交给子组件。子组件成功后，宿主重新读取父组件可见的候选状态，将它与恢复参数紧密拼接，传给新实例的 `gwu_resume_v1`。本例传入的字节以 `[3,0]` 开头，`option = 5`。未绑定的可选槽位只返回 `context`，已绑定的子组件返回 JSON 空值时仍含 `"payload":null`。子组件失败时直接中止本次动作或整拍推进，父组件不会恢复。
 
 宿主会重新编码紧凑 JSON，父组件按键读取恢复参数，不能依赖字段顺序或上次调用的线性内存。Shift 的 `context` 依次记录调用前位置、本次位移和后续选择。最后一对数中，第一个分量是下一步的纵向位移，第二个是 `y` 未绑定时交给 `x` 的备用位移。
 
@@ -241,7 +241,7 @@ cargo run --release --locked --example reuse
 
 [收包示例](guests/Receive.hs) 去掉命令两端的 ASCII 空格。[授权示例](guests/Authorize.hs) 只允许原房主使用一次命令，成功后仅开放 `set` 和 `move`。[交接动作](guests/Handoff.hs) 提出新房主，[发包示例](guests/Send.hs) 只向交接目标发送通知并要求能入队。[交接测试](tests/routing.rs) 复核了自我提权、目标未加入、队列不足、重接和跨房间隔离。[异常样本](tests/abi/policies.rs) 另行覆盖越权写入、无效决定和投递失败。
 
-在仓库根目录执行 `python3 tools/check-isolation.py --godot`，可用同一份[测试宿主](examples/pair.rs)和 [Godot 连接层](../../client/godot/local_link.gd) 复核六种装配。每轮仅在回环临时端口按接入顺序分配两个测试身份，最多等 20 秒。
+在仓库根目录执行 `python3 tools/check-isolation.py --godot`，可用同一份[测试宿主](examples/pair.rs)和 [Godot 连接层](../../client/godot/local_link.gd) 复核七种装配。每轮仅在回环临时端口按接入顺序分配两个测试身份，最多等 20 秒。
 
 | 装配变动 | 两端应观察到的行为 |
 |---|---|
@@ -251,6 +251,7 @@ cargo run --release --locked --example reuse
 | 撤下交接与通知后从离线锁启动 | 第二人保留命令权限，两人均收到清单刷新，不再收到对方的动作通知 |
 | 去掉房主字段并换入[独立 C 策略](standalone/one_change.c) | 两人共享一次成功提交的机会，错误输入与预览不占用，之后两人的动作清单均为空 |
 | 换成[带参数的装配](tests/parameters.json) | 只修改上限和可用轴，动作标识保持不变。两人收到新参数，在旧清单下已发出的请求也受新上限约束 |
+| 从[连续两局的装配](tests/match/core.json)导出离线锁 | 两条连接保留同一组参数。两局各自连续推进三拍，得到 81 和 45 分，重开不复用旧局的操作 |
 
 ### 局内参数与清单刷新
 
@@ -277,6 +278,16 @@ cargo run --release --locked --example reuse
 
 [真实组件测试](tests/parameters.rs) 覆盖换房主、旧输入、清单过大、离线重载与普通入口无法直接改规则。[受控客体测试](tests/abi/parameters.rs) 另行替换校验器，检查越权写入、格式错误、发包读取时机与回滚。这里的单字段绑定、参数对象和具体控件说明都属于实验约定。
 
+### 每拍输入与入房快照
+
+[两局验收](../../docs/experiments/match-acceptance.md) 使用两项独立的可选声明。省略时沿用原来的时钟参数和入口元数据。
+
+- `tasks[].input` 和对应客体 `kind: "task"` 的 `input` 都声明为 `"gwu.tick-count/v1"` 时，`gwu_tick_v1` 的第二段为 `{"tick":3,"joined":2}` 这样的对象。两侧都省略时只传整数拍号。只声明一侧、写入 `null` 或使用未知格式都会在装配时失败。
+- `joined` 是宿主在本拍开始时统计的已加入人数。同一拍所有任务共用一次采样。仅建立连接的人不计入，客体看不到身份名单。人数无法反映两拍间的全部进出过程。[推进任务](tests/match/AdvanceRound.hs) 自行决定暂停和恢复的条件，最终位置经 `uses.score` 交给独立计分步骤。
+- `actions[].publish_snapshot` 必须点名该动作第一步绑定的具名状态字段。例如 `"publish_snapshot":"flight"` 在清单中写入 `meta.snapshot`，内含字段的 `format` 和完整 `value`。它对取得这份清单的所有人可见，只能选择适合公开的字段。默认不附加快照。不能指定整个房间、其他字段、无状态步骤或受保护的局内参数。公开局内参数仍需 `publish_parameters`。原有 `meta` 若不是空值或不含 `snapshot` 的对象，装配会失败。
+
+入房和规则刷新时读取快照。普通状态变化通过动作回执、通知和事件流传递，不逐拍重发清单。若候选状态会使入房清单超出上限，宿主在提交前拒绝整步。详见[异常声明与调用测试](tests/abi/clock.rs)和[断连、重接与回滚测试](tests/matches.rs)。
+
 ## 实验调用约定（`room-json/v1`）
 
 [Wasm 房间适配器](src/adapter.rs) 复用单缓冲区接口承载 `room-json/v1`。每个模块导出 `memory`、`malloc`、`_initialize`、`gwu_describe_v1` 及对应的执行入口；描述与执行函数签名均为 `(ptr, len, capacity, option) -> i32`，成功时向原缓冲区写回 UTF-8 JSON 并返回正字节数，负返回值绝对值表示 UTF-8 错误诊断长度，返回 `0` 或越界长度均视为异常。
@@ -285,7 +296,7 @@ cargo run --release --locked --example reuse
 |---|---|---|
 | `gwu_describe_v1` | 所绑定初值的紧凑 JSON 或 0 字节（`option = 0`） | 返回包含 `abi`、`kind` 与可选 `state` 的接口声明：`step` 必须提供 `input`、`output` 并可声明 `preview`、`meta`；`task` 仅在对外发布事件流时必须提供 `output`。模块可直接拒绝非法初值。 |
 | `gwu_apply_v1` | 当前候选状态 JSON 与动作载荷 JSON 紧密拼接 | 必须返回 `payload`，有状态组件可附带 `next` |
-| `gwu_tick_v1` | 当前候选状态 JSON 与下一拍编号 JSON 紧密拼接 | 可选返回 `next` 与 `payload`；省略 `payload` 表示本拍静默不发事件 |
+| `gwu_tick_v1` | 当前候选状态 JSON 与拍号或[已选定的每拍输入](#每拍输入与入房快照)紧密拼接 | 可选返回 `next` 与 `payload`。省略 `payload` 表示本拍静默不发事件 |
 
 两个执行入口的 `option` 参数传递第一段（状态）的**字节长度**——无状态绑定传入 `0`，而当绑定状态恰为 JSON `null` 时传入 `4`。有状态组件省略 `next` 表示保留原状态，显式返回 `"next": null` 则将状态置为 JSON 空值；同理，绑定了公开事件流的定时任务省略 `payload` 表示不发事件，显式返回 `"payload": null` 则发出值为 `null` 的事件（未绑定公开流的内部任务载荷会被丢弃）。任意步骤被拒或返回非法结构时，房间丢弃该次全部候选修改。示例 [C 模块](guests/vector.c) 限定坐标分量位于 $[-10^6, 10^6]$，[Haskell 模块](guests/Swap.hs) 仅解释自身命令与对应向量状态。
 

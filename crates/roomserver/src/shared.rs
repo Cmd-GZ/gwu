@@ -366,24 +366,28 @@ impl<'a, S, R: Routing<S>> Shared<'a, S, R> {
     }
 
     pub fn tick(&mut self) -> Result<(), String> {
-        let batch = self.room.tick_checked(|candidate, events| {
-            let mut batch = Batch::new(self.limits);
-            if candidate.has_write() {
-                batch.check(candidate_description(&self.name, candidate, &self.routing)?)?;
-            }
-            for event in events {
-                batch.broadcast(
-                    &self.peers,
-                    Reply::Update {
-                        room: self.name.clone(),
-                        tick: event.tick,
-                        stream: event.stream,
-                        payload: event.payload,
-                    },
-                )?;
-            }
-            Ok(batch)
-        })?;
+        // 只传实际加入的人数。未加入的连接、旧句柄和身份列表均不交给定时任务。
+        let joined = Value::from(self.peers.values().filter(|p| p.joined).count());
+        let batch = self
+            .room
+            .tick_with_input(Some(&joined), |candidate, events| {
+                let mut batch = Batch::new(self.limits);
+                if candidate.has_write() {
+                    batch.check(candidate_description(&self.name, candidate, &self.routing)?)?;
+                }
+                for event in events {
+                    batch.broadcast(
+                        &self.peers,
+                        Reply::Update {
+                            room: self.name.clone(),
+                            tick: event.tick,
+                            stream: event.stream,
+                            payload: event.payload,
+                        },
+                    )?;
+                }
+                Ok(batch)
+            })?;
         drop(batch.publish(&mut self.peers));
         Ok(())
     }

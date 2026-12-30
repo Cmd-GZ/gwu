@@ -270,12 +270,25 @@ impl<'a, S, P> Room<'a, S, P> {
         &mut self,
         check: impl FnOnce(&Candidate<'_, S, P>, Vec<Event<P>>) -> Result<R, String>,
     ) -> Result<R, String> {
+        self.tick_with_input(None, check)
+    }
+
+    /// 本拍所有任务共用同一份宿主输入，后续任务仍可看到前面的候选写入。
+    /// 输入在本次调用结束后失效，失败重试时由宿主重新提供。
+    pub fn tick_with_input<R>(
+        &mut self,
+        input: Option<&P>,
+        check: impl FnOnce(&Candidate<'_, S, P>, Vec<Event<P>>) -> Result<R, String>,
+    ) -> Result<R, String> {
         let tick = self.clock.checked_add(1).ok_or("房间时钟已耗尽")?;
         let mut step = Change::reply(None);
         let mut events = Vec::new();
         for job in &self.jobs {
             step = step
-                .and_then(&self.state, |state, _| job.task.tick(state, tick))
+                .and_then(&self.state, |state, _| match input {
+                    Some(input) => job.task.tick_with_input(state, tick, input),
+                    None => job.task.tick(state, tick),
+                })
                 .map_err(|e| format!("{}在第 {tick} 步失败，{e}", job.path))?;
             if let (Some(stream), Some(payload)) = (&job.stream, step.payload.take()) {
                 events.push(Event {

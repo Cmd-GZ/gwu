@@ -114,8 +114,10 @@ def with_godot(tree, env):
     project = tree / "link"
     project.mkdir()
     (project / "project.godot").write_text("config_version=5\n", encoding="utf-8")
-    for name in ("local_link.gd", "response_json.gd", "tests/room_link.gd", "tests/shared_link.gd"):
-        shutil.copy2(ROOT / "client/godot" / name, project)
+    (project / "tests").mkdir()
+    for name in ("local_link.gd", "response_json.gd", "tests/room_link.gd",
+                 "tests/shared_link.gd", "tests/rounds.gd"):
+        shutil.copy2(ROOT / "client/godot" / name, project / name)
     # 测试项目的日志、导入缓存和用户配置全部随隔离目录移除。
     godot_env = {**env, "HOME": str(tree)}
     for key in ("DATA", "CONFIG", "CACHE"):
@@ -132,7 +134,7 @@ def with_godot(tree, env):
         if result.returncode or "ERROR:" in output or marker not in output:
             raise SystemExit(f"独立客户端连接未通过 {script}")
 
-    check("room_link.gd", "gwu-wasm-room", "GWU_ROOM_LINK_OK", room)
+    check("tests/room_link.gd", "gwu-wasm-room", "GWU_ROOM_LINK_OK", room)
     # 双连接验证的收包、授权和投递均由 Core 选定，宿主只分配两个测试身份。
     shutil.copyfile(room / "tests/pair.json", core)
     subprocess.run(
@@ -143,7 +145,7 @@ def with_godot(tree, env):
     def pair(command, policy, owner, *, source=room, locked=False):
         marker = f"GWU_SHARED_LINK_OK {command} {policy} {owner}"
         lock = [source / "room.lock.json"] if locked else []
-        check("shared_link.gd", "examples/pair", marker, policy, owner, source, *lock)
+        check("tests/shared_link.gd", "examples/pair", marker, policy, owner, source, *lock)
 
     pair("/swap", "notify", "first")
     # 固定同一份宿主、Core 和客户端，第二次只替换目录里的命令实现。
@@ -188,6 +190,15 @@ def with_godot(tree, env):
     # 保留同一份宿主和连接代码，改用参数房间。检查清单更新前已经发出的旧输入。
     shutil.copyfile(room / "tests/parameters.json", core)
     pair("motion/v1", "bounds", "first")
+
+    # 整套两局验收从导出的锁和实际使用的九个客体启动，不再读取源清单。
+    shutil.copyfile(room / "tests/match/core.json", core)
+    shutil.copyfile(room / "tests/match/catalog.json", catalog)
+    rounds = tree / "offline-rounds"
+    subprocess.run(
+        [tree / "target/release/gwu-wasm-room", "export", room, rounds], env=env, check=True,
+    )
+    pair("round/v1", "rounds", "first", source=rounds, locked=True)
 
 
 def main():

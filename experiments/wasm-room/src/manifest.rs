@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::{
-    Bundle, Modules, Policies, adapter,
+    Bundle, Modules, Policies,
+    adapter::{self, TickInput},
     routing::Phase,
     state::{Scope, State, encode_state},
 };
@@ -73,6 +74,12 @@ struct Action {
     preview: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     publish_parameters: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "named"
+    )]
+    publish_snapshot: Option<String>,
     #[serde(deserialize_with = "json::objects")]
     steps: Vec<Selection>,
 }
@@ -82,11 +89,15 @@ struct Action {
 enum Task {
     Published {
         stream: String,
+        #[serde(default, skip_serializing_if = "TickInput::is_number")]
+        input: TickInput,
         #[serde(deserialize_with = "json::object")]
         source: Selection,
         output: String,
     },
     Internal {
+        #[serde(default, skip_serializing_if = "TickInput::is_number")]
+        input: TickInput,
         #[serde(deserialize_with = "json::object")]
         source: Selection,
     },
@@ -351,21 +362,7 @@ impl Loader<'_> {
                 .bind(phase, binding, preview)
                 .map_err(|e| format!("{path}，{e}"))?;
         }
-        // 同一个实现可以在不同位置拥有不同的私有绑定。只共享编译代码。
-        let mut select =
-            |item: &mut Selection, path: &str, publish: bool| -> Result<String, String> {
-                let mut binding = self.bind(item, path, 1)?;
-                if publish {
-                    let format =
-                        parameter_format.ok_or_else(|| format!("{path} 未声明局内参数"))?;
-                    binding
-                        .publish_parameters(format)
-                        .map_err(|e| format!("{path}，{e}"))?;
-                }
-                binding
-                    .register(registry, self.count)
-                    .map_err(|e| format!("{path}，{e}"))
-            };
+        // 仅入口步骤可以公开元数据。必须点名字段，重新绑定后不能误将其他状态公开。
         let mut routes = Vec::new();
         for action in actions {
             let path = format!("Core「{id}」动作「{}」", action.id);
@@ -378,13 +375,34 @@ impl Loader<'_> {
                 output: action.output.clone(),
                 preview: action.preview,
             };
-            let mut route = Route::new(
-                &action.id,
-                select(first, &format!("{path} 步骤 1"), action.publish_parameters)?,
-                interface,
-            );
+            let first_path = format!("{path} 步骤 1");
+            let mut binding = self.bind(first, &first_path, 1)?;
+            if action.publish_parameters {
+                let format = parameter_format.ok_or_else(|| format!("{path} 未声明局内参数"))?;
+                binding
+                    .publish_parameters(format)
+                    .map_err(|e| format!("{path}，{e}"))?;
+            }
+            if let Some(key) = &action.publish_snapshot {
+                if !matches!(&first.field, Scope::Field(id) if id == key) {
+                    return Err(format!("{path} 只能公布入口绑定的具名字段快照"));
+                }
+                let format = self.state.format(&first.field)?.ok_or("快照缺少状态格式")?;
+                binding
+                    .publish_snapshot(format)
+                    .map_err(|e| format!("{path}，{e}"))?;
+            }
+            let name = binding
+                .register_step(registry, self.count)
+                .map_err(|e| format!("{first_path}，{e}"))?;
+            let mut route = Route::new(&action.id, name, interface);
             for (i, step) in rest.iter_mut().enumerate() {
-                route = route.then(select(step, &format!("{path} 步骤 {}", i + 2), false)?);
+                let path = format!("{path} 步骤 {}", i + 2);
+                let step = self
+                    .bind(step, &path, 1)?
+                    .register_step(registry, self.count)
+                    .map_err(|e| format!("{path}，{e}"))?;
+                route = route.then(step);
             }
             routes.push(route);
         }
@@ -396,19 +414,36 @@ impl Loader<'_> {
             core = match task {
                 Task::Published {
                     stream,
+                    input,
                     source,
                     output,
                 } => {
                     let path = format!("Core「{id}」事件流「{stream}」");
-                    core.with_task(stream, select(source, &path, false)?, output)
+                    core.with_task(
+                        stream,
+                        self.register_task(source, &path, *input, registry)?,
+                        output,
+                    )
                 }
-                Task::Internal { source } => {
+                Task::Internal { source, input } => {
                     let path = format!("Core「{id}」内部定时任务 {}", index + 1);
-                    core.with_internal_task(select(source, &path, false)?)
+                    core.with_internal_task(self.register_task(source, &path, *input, registry)?)
                 }
             };
         }
         Ok((core, policies))
+    }
+
+    fn register_task(
+        &mut self,
+        item: &mut Selection,
+        path: &str,
+        input: TickInput,
+        registry: &mut Modules,
+    ) -> Result<String, String> {
+        self.bind(item, path, 1)?
+            .register_task(registry, self.count, input)
+            .map_err(|e| format!("{path}，{e}"))
     }
 }
 

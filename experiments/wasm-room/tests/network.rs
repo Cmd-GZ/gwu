@@ -1,10 +1,5 @@
 //! 只用本地回环。连接身份由测试宿主在接入时给定，不走房间报文。
-use std::{
-    io::{BufReader, Write},
-    net::{TcpListener, TcpStream},
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{io::Write, path::Path, time::Duration};
 
 use gwu_protocol::{Reply, Request, receive, send};
 use gwu_roomserver::{Context, Limits, MAX_REQUEST_BYTES, Plan, Routing, TcpRoom};
@@ -26,7 +21,9 @@ impl Routing<Value> for Publish {
 }
 
 type Host = TcpRoom<'static, Value, Publish>;
-type Client = BufReader<TcpStream>;
+#[path = "../support/sockets.rs"]
+mod sockets;
+use sockets::{Client, attach, pump, read};
 
 fn open(interval: Duration, routing: Publish) -> Result<Host, String> {
     let bundle = Bundle::load(
@@ -36,41 +33,6 @@ fn open(interval: Duration, routing: Publish) -> Result<Host, String> {
     )?;
     let room = bundle.open_shared("coordinates", routing, Limits::default())?;
     TcpRoom::new(room, Some(interval))
-}
-
-fn attach(host: &mut Host, id: &str) -> (Client, gwu_roomserver::Connection) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    client.set_nodelay(true).unwrap();
-    let link = host.attach(id, listener.accept().unwrap().0).unwrap();
-    (BufReader::new(client), link)
-}
-
-fn pump(host: &mut Host, mut ready: impl FnMut(&Host) -> bool) {
-    let until = Instant::now() + Duration::from_secs(3);
-    loop {
-        host.poll().unwrap();
-        if ready(host) {
-            return;
-        }
-        assert!(Instant::now() < until, "房间没有及时推进");
-        std::thread::yield_now();
-    }
-}
-
-fn read(host: &mut Host, client: &mut Client) -> Reply {
-    // 小回复在一行内。缓冲器中已解码的下一行无需再等 socket 可读。
-    if client.buffer().is_empty() {
-        client.get_mut().set_nonblocking(true).unwrap();
-        pump(host, |_| {
-            matches!(client.get_ref().peek(&mut [0; 1]), Ok(1))
-        });
-        client.get_mut().set_nonblocking(false).unwrap();
-    }
-    receive(client).unwrap().unwrap()
 }
 
 fn join(host: &mut Host, client: &mut Client) {

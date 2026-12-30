@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "modules": [
+    { "id": "check-motion", "source": { "file": "target/guests/check_motion.wasm" } },
+    { "id": "configure", "source": { "file": "target/guests/configure.wasm" } },
+    { "id": "limit-motion", "source": { "file": "target/guests/limit_motion.wasm" } },
+    { "id": "round-authority", "source": { "file": "target/guests/round_authority.wasm" } },
+    { "id": "pair-delivery", "source": { "file": "target/guests/pair_delivery.wasm" } },
+    { "id": "start", "source": { "file": "target/guests/start.wasm" } },
+    { "id": "launch", "source": { "file": "target/guests/launch.wasm" } },
+    { "id": "advance-round", "source": { "file": "target/guests/advance_round.wasm" } },
+    { "id": "squared", "source": { "file": "target/guests/squared.wasm" } }
+  ]
+}

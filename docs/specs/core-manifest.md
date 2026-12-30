@@ -18,6 +18,8 @@
 
 Wasm 原型可将 `parameters` 绑定到一个具名状态字段和对应的只读校验步骤。该字段只能通过校验后的规则变更写入。动作若要在清单中公开这一整份参数，须将首步绑定至该字段并显式声明 `publish_parameters`。普通字段维持原先的读写方式。示例见[参数装配](../../experiments/wasm-room/tests/parameters.json)。
 
+[两局测试装配](../../experiments/wasm-room/tests/match/core.json)用 `publish_snapshot` 点名公开动作首步绑定的普通状态字段。定时任务也可通过 `uses` 绑定私有步骤。只有任务与客体都声明相同的 `gwu.tick-count/v1` 输入时，适配器才会在拍号之外传入已加入人数。两项声明随装配锁定，详见[每拍输入与入房快照](../../experiments/wasm-room/README.md#每拍输入与入房快照)。
+
 ## 缺省与显式声明的解析规则
 
 以表达式房间为例：假设选定的默认模块清单提供解析器 `P`，而 `Core` 作者亦可显式指定专用解析器 `Q`。以下规则仅在 `Core` 声明需要该槽位时触发校验：

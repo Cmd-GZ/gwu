@@ -21,7 +21,8 @@ fn main() -> Result<(), String> {
         &mut Cache::new(),
     )?;
     let room = bundle.open_routed("pair", Limits::default())?;
-    let mut host = TcpRoom::new(room, None)?;
+    let interval = room.room().has_tasks().then_some(Duration::from_millis(70));
+    let mut host = TcpRoom::new(room, interval)?;
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     println!(

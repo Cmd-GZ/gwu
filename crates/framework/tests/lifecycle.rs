@@ -335,6 +335,46 @@ fn task_only_room_advances_silently_until_the_scheduled_event() {
 }
 
 #[test]
+fn a_host_sample_is_borrowed_for_one_tick_and_is_not_part_of_the_room() -> Result<(), String> {
+    #[derive(Debug, PartialEq)]
+    struct Sample(u32);
+    struct Accumulate;
+    impl Task<u32, Sample> for Accumulate {
+        fn tick(&self, _: &u32, _: u64) -> Result<Change<u32, Option<Sample>>, String> {
+            Err("missing reading".into())
+        }
+
+        fn tick_with_input(
+            &self,
+            state: &u32,
+            _: u64,
+            input: &Sample,
+        ) -> Result<Change<u32, Option<Sample>>, String> {
+            let n = state + input.0;
+            Ok(Change::replace(n, Some(Sample(n))))
+        }
+    }
+    let mut registry = Registry::default();
+    registry.register_task("add", "number", || Ok(Accumulate))?;
+    let core = Core::new("sum", vec![])
+        .with_internal_task("add")
+        .with_task("result", "add", "number");
+    let mut room = registry.open(&core, &Ruleset::all(&core), 100)?;
+    let failed: Result<(), _> = room.tick_with_input(Some(&Sample(3)), |candidate, events| {
+        assert_eq!((*candidate.state(), *candidate.previous()), (106, 100));
+        assert_eq!(events[0].payload, Sample(106));
+        Err("output refused".into())
+    });
+    assert_eq!(failed.unwrap_err(), "output refused");
+    assert_eq!((room.clock(), *room.state()), (0, 100));
+    let events = room.tick_with_input(Some(&Sample(1)), |_, events| Ok(events))?;
+    assert_eq!((events[0].tick, &events[0].payload), (1, &Sample(102)));
+    assert!(room.tick().unwrap_err().contains("missing reading"));
+    assert_eq!((room.clock(), *room.state()), (1, 102));
+    Ok(())
+}
+
+#[test]
 fn final_checks_see_the_candidate_but_cannot_partially_publish_it() -> Result<(), String> {
     let mut room = digits(8);
     let original = room.offers();

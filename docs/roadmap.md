@@ -26,7 +26,8 @@
 | 多玩家共享一间房 | [TCP 回环测试](../experiments/wasm-room/tests/network.rs) 用四条连接分别核对队内通知、单发和全房广播，另覆盖半行输入、旧句柄失效、同名重接、定时广播超额后的断连清理和无人在线时的推进。[调度测试](../crates/roomserver/tests/tcp.rs) 和[限额测试](../crates/roomserver/tests/limits.rs) 区分未获写出机会的连接与真正的积压，覆盖同轮多批和空房超长事件。 |
 | 局内授权与规则生效 | [权限测试](../crates/roomserver/tests/permissions.rs) 验证不同房间身份、命令与设置共用策略及整项拒绝。[Wasm 策略测试](../experiments/wasm-room/tests/routing.rs) 验证房主交接、私有通知、旧入口拒绝绕过和锁定恢复。[异常样本](../experiments/wasm-room/tests/abi/policies.rs) 检查策略及子调用不能写入状态或更改宿主限额。 |
 | 带参数的规则变更 | [框架测试](../crates/framework/tests/parameters.rs) 验证参数与动作子集可分别变更或一起提交。[真实组件测试](../experiments/wasm-room/tests/parameters.rs) 和[受控客体测试](../experiments/wasm-room/tests/abi/parameters.rs) 覆盖权限、整组校验、只读字段、候选值投递和失败回滚。 |
-| 更换多人房间策略 | [六轮双连接测试](../client/godot/tests/shared_link.gd) 用同一测试宿主和 Godot 连接层，验证 Haskell 房主策略、离线锁中的不同收件范围、[独立 C 策略](../experiments/wasm-room/standalone/one_change.c)和[参数变化](../experiments/wasm-room/tests/parameters.json)。客户端仍按原协议处理通知、清单刷新和过期提交。 |
+| 更换多人房间策略 | [双连接测试](../client/godot/tests/shared_link.gd) 用同一测试宿主和 Godot 连接层，验证 Haskell 房主策略、离线锁中的不同收件范围、[独立 C 策略](../experiments/wasm-room/standalone/one_change.c)和[参数变化](../experiments/wasm-room/tests/parameters.json)。客户端仍按原协议处理通知、清单刷新和过期提交。 |
+| [同一房间连续两局](experiments/match-acceptance.md) | [逐拍和 TCP 测试](../experiments/wasm-room/tests/matches.rs)验证断线暂停、重接快照、结算回滚、同名新房间隔离和私有计分组件替换。[Godot 双连接](../client/godot/tests/rounds.gd)从离线锁开房，两局沿用同一房间时钟和操作编号，局号与结算由测试组件管理。 |
 | 按字段限定状态访问 | [Wasm 装配测试](../experiments/wasm-room/tests/bundles.rs) 将同一份模块二进制分别绑定至两个不同状态字段，同时验证无状态输入组件在三种不同状态声明的房间中复用。[ABI 异常测试](../experiments/wasm-room/tests/abi.rs) 验证拒绝越权写入与跨字段整体回滚。 |
 | 脱离表达式的跨语言装配 | [独立组件实验](../experiments/wasm-room/standalone/README.md) 仅用现有宿主和示例包验证 C 版命令替换。[双连接测试](../client/godot/tests/shared_link.gd) 在同一客户端上分别使用 Haskell 的 `/swap` 和替换后新增的 `/negate`。[字节流测试](../experiments/wasm-host/tests/byte_route.rs) 另行验证非 JSON 数据。 |
 | 父组件私有依赖 | [平移测试](../experiments/wasm-room/tests/private_calls.rs) 让 Haskell 父组件按位移决定调用哪份 C 实现、是否跳过或复用某个绑定。子组件失败、父组件恢复后拒绝或另一个状态字段碰巧同值时均保持整步回滚。 |
@@ -43,7 +44,7 @@
 
 ## 后续推进顺序
 
-1. **继续按实际调用方校验边界。** [收发与授权实验](../experiments/wasm-room/README.md#由-core-选择收发与授权)和[带参数的规则刷新](../experiments/wasm-room/README.md#局内参数与清单刷新)已分别验证。下一步按[同一房间连续两局的验收草案](experiments/match-acceptance.md)检查从加入到退出的生命周期，先确认新加入者如何得知局面、无输入时如何处理成员变化。通用参数格式、正式 ABI 和分仓方式仍待定。
+1. **继续按实际调用方校验边界。** [两局验收](experiments/match-acceptance.md)已覆盖本机宿主和连接层。下一步需明确通用客户端如何根据房间声明展示当前状态和可用操作，再分别验证实际交互与玩法。测试房间的字段名、阶段和人数限制不能成为客户端或公共层的约定。通用参数格式、正式 ABI 和分仓方式仍待定。
 2. **区分本地验证与对外托管。** [本机测量](../experiments/wasm-room/README.md#代码缓存与实例复用)支持在同一进程里复用已验证的装配。离线目录另行解决跨进程搬移。下一步可按实际负载判断是否需要磁盘缓存。公开托管还需要独立验证身份来源、执行配额、隔离与失败恢复。
 3. **推进正式数学模块与完整对局验收。** 对照完整语法覆盖、错误定位、数值语义及目标设备开销，再敲定正式默认解析器与求值器选型。房间生命周期和图形客户端的可操作性分别验收。
 

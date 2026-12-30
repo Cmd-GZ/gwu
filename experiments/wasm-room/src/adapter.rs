@@ -19,6 +19,35 @@ const CALL_ABI: &str = "room-call/v1";
 // 父入口、每次子调用和恢复都要创建新 Wasm 实例。整棵调用树共用这一份上限。
 const MAX_CALLS: usize = 32;
 
+/// 旧任务只接收拍号。额外输入需要 Core 和客体在同一绑定上明确同意。
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String")]
+pub(super) enum TickInput {
+    #[default]
+    #[serde(skip)]
+    Number,
+    #[serde(rename = "gwu.tick-count/v1")]
+    Count,
+}
+
+// 只接受格式字符串。派生的枚举反序列化还会接受 {"gwu.tick-count/v1":null}。
+impl TryFrom<String> for TickInput {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        match name.as_str() {
+            "gwu.tick-count/v1" => Ok(Self::Count),
+            _ => Err(format!("未知的时钟输入格式「{name}」")),
+        }
+    }
+}
+
+impl TickInput {
+    pub fn is_number(&self) -> bool {
+        *self == Self::Number
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Descriptor {
@@ -39,7 +68,11 @@ enum Descriptor {
         abi: String,
         #[serde(default, deserialize_with = "state_format")]
         state: Option<String>,
+        #[serde(default)]
+        input: TickInput,
         output: Option<String>,
+        #[serde(default, deserialize_with = "json::objects")]
+        requires: Vec<Port>,
     },
 }
 
@@ -99,21 +132,15 @@ struct Calls {
     slots: BTreeMap<String, Option<Adapter>>,
 }
 
-/// 参数字段由宿主在整步提交时写入。只读权不会自动授予向客户端公布的权利。
-#[derive(Clone)]
-enum Access {
-    Ordinary,
-    Parameters,
-    Published(String),
-}
-
 #[derive(Clone)]
 struct Adapter {
     id: String,
     scope: Scope,
     guest: Guest,
     meta: Value,
-    access: Access,
+    // 写保护与向客户端公布快照相互独立。
+    protected: bool,
+    publication: Option<(&'static str, String)>,
     calls: Option<Rc<Calls>>,
 }
 
@@ -177,7 +204,7 @@ impl Adapter {
                         if work.read_only {
                             return Err(format!("只读调用中的模块「{}」不能返回 next", self.id));
                         }
-                        if !matches!(self.access, Access::Ordinary) {
+                        if self.protected {
                             return Err(format!("模块「{}」不能通过 next 改写局内参数", self.id));
                         }
                         let updated = self
@@ -222,10 +249,10 @@ impl Adapter {
 impl Module<Value, Value> for Adapter {
     fn metadata(&self, state: &Value) -> Option<Value> {
         let mut meta = self.meta.clone();
-        if let Access::Published(format) = &self.access {
+        if let Some((key, format)) = &self.publication {
             // 装配时已核对具名字段。每次从该房间的实际状态或候选状态读取。
             let value = self.scope.visible(state).ok()??;
-            meta["parameters"] = serde_json::json!({"format":format, "value":value});
+            meta[*key] = serde_json::json!({"format":format, "value":value});
         }
         Some(meta)
     }
@@ -237,17 +264,56 @@ impl Module<Value, Value> for Adapter {
     }
 }
 
-impl Task<Value, Value> for Adapter {
-    fn tick(&self, state: &Value, tick: u64) -> Result<Change<Value, Option<Value>>, String> {
+#[derive(Clone)]
+struct Timer {
+    adapter: Adapter,
+    input: TickInput,
+}
+
+impl Timer {
+    fn run(
+        &self,
+        state: &Value,
+        input: impl Serialize,
+    ) -> Result<Change<Value, Option<Value>>, String> {
         let mut work = Work::new(state);
-        let result = self.run(&mut work, tick)?;
+        let result = self.adapter.run(&mut work, input)?;
         Ok(work.finish(result))
+    }
+}
+
+impl Task<Value, Value> for Timer {
+    fn tick(&self, state: &Value, tick: u64) -> Result<Change<Value, Option<Value>>, String> {
+        if !self.input.is_number() {
+            return Err("宿主没有提供本拍的已加入人数".into());
+        }
+        self.run(state, tick)
+    }
+
+    fn tick_with_input(
+        &self,
+        state: &Value,
+        tick: u64,
+        input: &Value,
+    ) -> Result<Change<Value, Option<Value>>, String> {
+        match self.input {
+            TickInput::Number => self.run(state, tick),
+            TickInput::Count => {
+                #[derive(Serialize)]
+                struct Sample {
+                    tick: u64,
+                    joined: u64,
+                }
+                let joined = input.as_u64().ok_or("已加入人数须为非负整数")?;
+                self.run(state, Sample { tick, joined })
+            }
+        }
     }
 }
 
 enum Role {
     Step(Interface),
-    Task(Option<String>),
+    Task(TickInput, Option<String>),
 }
 
 pub(super) struct Binding {
@@ -283,18 +349,29 @@ impl ReadOnly {
 
 impl Binding {
     pub fn protect_parameters(&mut self) {
-        self.adapter.access = Access::Parameters;
+        self.adapter.protected = true;
     }
 
     pub fn publish_parameters(&mut self, format: &str) -> Result<(), String> {
-        if !matches!(self.adapter.access, Access::Parameters) {
+        if !self.adapter.protected {
             return Err("只允许绑定参数字段的第一步公布参数".into());
         }
-        let meta = &self.adapter.meta;
-        if !meta.is_null() && (!meta.is_object() || meta.get("parameters").is_some()) {
-            return Err("公布参数时 meta 须为空或不含 parameters 的对象".into());
+        self.publish("parameters", format)
+    }
+
+    pub fn publish_snapshot(&mut self, format: &str) -> Result<(), String> {
+        if self.adapter.protected {
+            return Err("参数字段只能通过 publish_parameters 公布".into());
         }
-        self.adapter.access = Access::Published(format.to_owned());
+        self.publish("snapshot", format)
+    }
+
+    fn publish(&mut self, key: &'static str, format: &str) -> Result<(), String> {
+        let meta = &self.adapter.meta;
+        if !meta.is_null() && (!meta.is_object() || meta.get(key).is_some()) {
+            return Err(format!("公布字段时 meta 须为空或不含 {key} 的对象"));
+        }
+        self.adapter.publication = Some((key, format.to_owned()));
         Ok(())
     }
 
@@ -343,19 +420,39 @@ impl Binding {
         self.into_step(input, output, preview).map(ReadOnly)
     }
 
-    /// 只把公开路线上的步骤和定时任务放进注册表。私有绑定只交给父组件。
-    pub fn register(self, registry: &mut Modules, ordinal: usize) -> Result<String, String> {
-        let adapter = self.adapter;
-        // 位置独立编号，避免把用户提供的动作名和组件名拼成有歧义的键。
-        let name = format!("{ordinal} · {}", adapter.id);
-        match self.role {
-            Role::Step(interface) => {
-                registry.register(&name, interface, move || Ok(adapter.clone()))
-            }
-            Role::Task(output) => {
-                registry.register_task(&name, output.as_deref(), move || Ok(adapter.clone()))
-            }
-        }?;
+    // 位置独立编号，避免把用户提供的动作名和组件名拼成有歧义的键。
+    fn key(&self, ordinal: usize) -> String {
+        format!("{ordinal} · {}", self.adapter.id)
+    }
+
+    /// 只有公开路线上的步骤进入注册表。私有绑定只交给父组件。
+    pub fn register_step(self, registry: &mut Modules, ordinal: usize) -> Result<String, String> {
+        let name = self.key(ordinal);
+        let Role::Step(interface) = self.role else {
+            return Err(format!("需要动作模块，无法调用「{name}」"));
+        };
+        registry.register(&name, interface, move || Ok(self.adapter.clone()))?;
+        Ok(name)
+    }
+
+    pub fn register_task(
+        self,
+        registry: &mut Modules,
+        ordinal: usize,
+        expected: TickInput,
+    ) -> Result<String, String> {
+        let name = self.key(ordinal);
+        let Role::Task(input, output) = self.role else {
+            return Err(format!("需要定时模块，无法调度「{name}」"));
+        };
+        if input != expected {
+            return Err(format!("定时模块「{name}」与 Core 声明的时钟输入不一致"));
+        }
+        let task = Timer {
+            adapter: self.adapter,
+            input,
+        };
+        registry.register_task(&name, output.as_deref(), move || Ok(task.clone()))?;
         Ok(name)
     }
 }
@@ -421,8 +518,7 @@ pub(super) fn bind(
             required_state.unwrap_or("无状态")
         ));
     }
-    let mut entry = |name| cache.bind(bytes, name).map_err(|e| e.to_string());
-    let (role, guest, meta, calls) = match description {
+    let (role, export, meta, abi, requires) = match description {
         Descriptor::Step {
             abi,
             input,
@@ -431,43 +527,52 @@ pub(super) fn bind(
             meta,
             requires,
             ..
-        } => {
-            let calls = match abi.as_str() {
-                ABI if requires.is_empty() && children.is_empty() => None,
-                CALL_ABI if !requires.is_empty() => Some(Rc::new(Calls {
-                    slots: ports(requires, children, preview)?,
-                    resume: entry("gwu_resume_v1")?,
-                })),
-                ABI => return Err(format!("{ABI} 步骤不能声明私有依赖")),
-                CALL_ABI => return Err(format!("{CALL_ABI} 缺少依赖声明")),
-                _ => return Err(format!("不支持 ABI「{abi}」")),
-            };
-            (
-                Role::Step(Interface {
-                    input,
-                    output,
-                    preview,
-                }),
-                entry("gwu_apply_v1")?,
-                meta,
-                calls,
-            )
-        }
-        Descriptor::Task { abi, output, .. } => {
-            if abi != ABI || !children.is_empty() {
-                return Err(format!("定时任务只支持无私有依赖的 {ABI}，收到「{abi}」"));
-            }
-            (Role::Task(output), entry("gwu_tick_v1")?, Value::Null, None)
-        }
+        } => (
+            Role::Step(Interface {
+                input,
+                output,
+                preview,
+            }),
+            "gwu_apply_v1",
+            meta,
+            abi,
+            requires,
+        ),
+        Descriptor::Task {
+            abi,
+            input,
+            output,
+            requires,
+            ..
+        } => (
+            Role::Task(input, output),
+            "gwu_tick_v1",
+            Value::Null,
+            abi,
+            requires,
+        ),
+    };
+    let mut entry = |name| cache.bind(bytes, name).map_err(|e| e.to_string());
+    let preview = matches!(&role, Role::Step(interface) if interface.preview);
+    let calls = match abi.as_str() {
+        ABI if requires.is_empty() && children.is_empty() => None,
+        CALL_ABI if !requires.is_empty() => Some(Rc::new(Calls {
+            slots: ports(requires, children, preview)?,
+            resume: entry("gwu_resume_v1")?,
+        })),
+        ABI => return Err(format!("{ABI} 不能声明私有依赖")),
+        CALL_ABI => return Err(format!("{CALL_ABI} 缺少依赖声明")),
+        _ => return Err(format!("不支持 ABI「{abi}」")),
     };
     Ok(Binding {
         role,
         adapter: Adapter {
             id: id.to_owned(),
             scope,
-            guest,
+            guest: entry(export)?,
             meta,
-            access: Access::Ordinary,
+            protected: false,
+            publication: None,
             calls,
         },
     })

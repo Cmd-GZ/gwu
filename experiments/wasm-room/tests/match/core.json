@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "id": "two-rounds",
+  "state": {
+    "fields": [
+      {
+        "id": "flight", "format": "round/v1",
+        "initial": {
+          "owner": "first", "round": 0, "phase": "Waiting", "online": 0,
+          "position": [0, 0], "velocity": [0, 0], "remaining": 0, "score": null
+        }
+      },
+      { "id": "bounds", "format": "motion/v1", "initial": { "max": 9, "axes": "xy" } }
+    ]
+  },
+  "parameters": { "module": "check-motion", "field": "bounds" },
+  "routing": {
+    "authorize": { "module": "round-authority", "field": "flight" },
+    "send": { "module": "pair-delivery", "field": null }
+  },
+  "actions": [
+    {
+      "id": "configure", "input": "motion-patch/v1", "output": "motion/v1", "preview": true,
+      "publish_parameters": true,
+      "steps": [{ "module": "configure", "field": "bounds" }]
+    },
+    {
+      "id": "start", "input": "previous-round/v1", "output": "round/v1", "preview": true,
+      "publish_snapshot": "flight",
+      "steps": [{ "module": "start", "field": "flight" }]
+    },
+    {
+      "id": "move", "input": "round-point/v1", "output": "round/v1", "preview": true,
+      "steps": [{
+        "module": "launch", "field": "flight",
+        "uses": { "limit": { "module": "limit-motion", "field": "bounds" } }
+      }]
+    }
+  ],
+  "tasks": [
+    {
+      "stream": "flight", "input": "gwu.tick-count/v1", "output": "round/v1",
+      "source": {
+        "module": "advance-round", "field": "flight",
+        "uses": { "score": { "module": "squared", "field": null } }
+      }
+    }
+  ]
+}

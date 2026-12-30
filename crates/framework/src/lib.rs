@@ -225,4 +225,15 @@ pub trait Module<S, P> {
 /// 仅宿主可触发的模块。即使没有对外发布事件，也能用 Change::replace(next, None) 推进。
 pub trait Task<S, P> {
     fn tick(&self, state: &S, tick: u64) -> Result<Change<S, Option<P>>, String>;
+
+    /// 宿主可在一拍开始时提供一份只读输入。普通任务继续只依赖状态和拍号。
+    /// 必须依赖输入的任务应在无输入的 tick 中报错，不能借用上一拍的值。
+    fn tick_with_input(
+        &self,
+        state: &S,
+        tick: u64,
+        _input: &P,
+    ) -> Result<Change<S, Option<P>>, String> {
+        self.tick(state, tick)
+    }
 }

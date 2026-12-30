@@ -97,25 +97,27 @@ impl<'a, S> Session<'a, S> {
 
     /// 断开连接会停止投递，但不会阻止宿主推进房间。
     pub fn tick(&mut self) -> Result<Vec<Reply>, String> {
-        self.room.tick_checked(|candidate, events| {
-            if candidate.has_write() {
-                readable(candidate_description(&self.name, candidate, &Direct)?)?;
-            }
-            if !self.joined {
-                return Ok(Vec::new());
-            }
-            events
-                .into_iter()
-                .map(|event| {
-                    readable(Reply::Update {
-                        room: self.name.clone(),
-                        tick: event.tick,
-                        stream: event.stream,
-                        payload: event.payload,
+        let joined = Value::from(usize::from(self.joined));
+        self.room
+            .tick_with_input(Some(&joined), |candidate, events| {
+                if candidate.has_write() {
+                    readable(candidate_description(&self.name, candidate, &Direct)?)?;
+                }
+                if !self.joined {
+                    return Ok(Vec::new());
+                }
+                events
+                    .into_iter()
+                    .map(|event| {
+                        readable(Reply::Update {
+                            room: self.name.clone(),
+                            tick: event.tick,
+                            stream: event.stream,
+                            payload: event.payload,
+                        })
                     })
-                })
-                .collect()
-        })
+                    .collect()
+            })
     }
 }
 
