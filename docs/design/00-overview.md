@@ -36,7 +36,11 @@ GWU 的核心约束是：**每个 `RoomServer` 实例在运行期间只装载一
 
 检验 `Framework` 抽象是否保持通用的直接标准是：移除全部 Graphwar 相关 `Core` 后，`Framework` 仍应能够托管一个仅接收二维向量输入、在无新输入时也能持续更新状态的数学实验房间。框架公共接口不应对“士兵”“回合制”或“函数输入框”做硬编码假设。
 
-该通用性判据目前由 [向量房间测试](../../crates/roomserver/tests/vectors.rs) 与 [隔离构建检查](../../tools/check-isolation.py) 复核。二维向量只是该验证选用的示例输入，当前公共层并未预设战场的维度或几何结构；需要图形展示的房间与客户端可另行约定 [场景描述](04-ruleset.md#场景描述与客户端绘制)。
+该通用性判据目前由 [向量房间测试](../../crates/roomserver/tests/vectors.rs) 与 [隔离构建检查](../../tools/check-isolation.py) 复核。二维向量只是该验证选用的示例输入。公共层不预设战场的维度或几何结构。需要图形展示时，房间组件将世界映射到[二维画布](06-display.md)，客户端在本地取景和绘制。
+
+## 客户端与发行方式
+
+GWU 允许第三方客户端按协议接入。计划提供两种发行包，常规包同时包含 `Client` 和 `RoomServer`，方便玩家直接在本机开房，另提供独立的无头 `RoomServer`。客户端设置界面可作为本机宿主配置的入口。调整这类设置仍须具备[宿主管理权](../decisions/0007-host-and-room-authority.md)，加入房间或成为房主不会自动获得该权限。
 
 ## 文档导览
 
@@ -47,6 +51,7 @@ GWU 的核心约束是：**每个 `RoomServer` 实例在运行期间只装载一
 | Core 声明、多模式共存与本地兼容层 | [03 Core 与玩法组合](03-core.md) | [Core 声明约定](../specs/core-manifest.md) |
 | [房间授权与规则变更](04-ruleset.md#房间授权与规则变更)、符号筛选与视口 | [04 Ruleset 与房间配置](04-ruleset.md) | [房间与客户端通信约定](../specs/protocol.md) |
 | 符号词法模型、解析分组与 GWX 复数轨迹 | [05 表达式与轨迹模型](05-expression.md) | [开发路线与验收样例](../roadmap.md) |
+| 分层场景、主题、视口与声明式控件 | [06 二维场景与客户端交互](06-display.md) | [显示协议待议项](../notes/gwu-architecture.md#二维场景的描述方式) |
 
 ## 文档状态与约定
 
@@ -67,5 +72,6 @@ GWU 的核心约束是：**每个 `RoomServer` 实例在运行期间只装载一
 | [ADR 0005](../decisions/0005-declarative-core.md) | 是否要求所有 Core 保持纯声明式 | 提案 |
 | [ADR 0006](../decisions/0006-wasm-modules.md) | 跨语言模块以 WebAssembly 交付 | 已采纳 |
 | [ADR 0007](../decisions/0007-host-and-room-authority.md) | 宿主管理权与房间内授权分离 | 已采纳 |
+| [ADR 0008](../decisions/0008-display-boundary.md) | 房间生成二维场景，客户端控制本地视口 | 已采纳 |
 
 原始架构推导与复数玩法数学笔记保存在 [GWU 架构设计备忘录](../notes/gwu-architecture.md) 与 [GWX 复数轨迹数学笔记](../notes/gwx-complex-modes.md) 中。若备忘录中同时列出了多种备选方案，以本表及各 ADR 的现行结论为准。
