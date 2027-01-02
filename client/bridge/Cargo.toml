@@ -2,6 +2,7 @@
 name = "gwu-bridge"
 version = "0.1.0"
 edition = "2024"
+license = "AGPL-3.0-or-later"
 publish = false
 
 # 保持主工作区只依赖房间和文本端所需的库。

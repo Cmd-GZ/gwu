@@ -84,3 +84,9 @@ cargo test --manifest-path experiments/Cargo.toml --workspace --release --locked
 - **行为约定（Specs）**：[Core 声明约定](docs/specs/core-manifest.md)、[模块接口约定](docs/specs/module-api.md) 与 [房间与客户端通信约定](docs/specs/protocol.md) 记录外部可观测语义；当前原型的实现范围见 [开发路线](docs/roadmap.md)。
 - **设计备忘录与数学笔记**：[GWU 架构设计备忘录](docs/notes/gwu-architecture.md) 与 [GWX 复数轨迹数学笔记](docs/notes/gwx-complex-modes.md) 保留完整推导、备选方案与兼容性调研依据。
 - **开发规范**：[AGENTS.md](AGENTS.md) 约定架构边界、内置转独立模块的判断标准及交付前验证要求。
+
+## 许可证
+
+除另有注明外，本仓库的原创内容采用 [GNU Affero 通用公共许可证第 3 版或任何后续版本](LICENSE)（`AGPL-3.0-or-later`）。
+
+第三方依赖和素材沿用各自的许可证。客户端随附的 Computer Modern Unicode 字体采用 [SIL Open Font License 1.1](client/godot/assets/OFL.txt)。
